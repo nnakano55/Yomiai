@@ -498,7 +498,8 @@ void TestDirectIsFaster()
 	w.Run(300);
 	Check(w.room[0].Match()->Current().frame - before == 300, "and the match does not stutter");
 	Check(w.inputsByServer == 0, "without help from the server");
-	const int32_t behind = w.room[0].Match()->Current().frame - w.room[0].PeerFrame();
+	// Against where the opponent really is: without time sync, one player can stay several frames ahead.
+	const int32_t behind = w.room[1].Match()->Current().frame - w.room[0].PeerFrame();
 	Check(behind >= 0 && behind <= 5 && w.room[0].PeerFrameAge() < 0.05, "PeerFrame follows the opponent");
 }
 

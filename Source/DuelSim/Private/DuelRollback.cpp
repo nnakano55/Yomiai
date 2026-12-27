@@ -3,12 +3,6 @@
 #include <ios>
 #include <utility>
 
-// Fill in the TODOs in this order. Tests/RollbackTests.cpp runs in the same order.
-//   1. PlayFrame, then Advance without the waiting part
-//   2. AddRemoteInput and PredictRemote
-//   3. Synchronize
-//   4. The waiting part of Advance
-
 namespace duel
 {
 Session::Session(const Params& matchParams, int32_t localIndex)
@@ -19,22 +13,28 @@ Session::Session(const Params& matchParams, int32_t localIndex)
 // Plays current.frame. Both Advance and Synchronize use this, so new and replayed frames work the same.
 void Session::PlayFrame()
 {
-	// TODO:
-	// - Save `current` in its slot. Do it before stepping.
-	// - Take the local input for this frame from localInputs.
-	// - Take the remote input from remoteInputs if the real one is there (check the slot's frame number).
-	//   Otherwise ask PredictRemote.
-	// - Remember the remote input you used in usedRemote.
-	// - Step, with the two inputs in the right order: player 0 always comes first. `local` says who you are.
-	//   Both computers must call Step with the same order.
-	int32_t frame = current.frame;
-	saved[frame] = std::move(current);
-	if (remoteInputs[frame].input != 0) {
-		localInputs[frame].input = remoteInputs[frame].input;
-		usedRemote[frame].input = remoteInputs[frame].input;
+	const int32_t frame = current.frame;
+	const int32_t slot = frame % kHistory;
+
+	// This also runs while replaying, and it has to: the old saved states after a wrong guess are wrong too,
+	// and the next rollback may need to load one of them.
+	saved[slot] = current;
+
+	// The slot can still hold the input of 64 frames ago, so check whose it is before using it.
+	const bool isReal = remoteInputs[slot].frame == frame;
+	const Input remote = isReal ? remoteInputs[slot].input : PredictRemote(frame);
+
+	// A replay overwrites the old guess. Otherwise the real input would be compared with a guess that is
+	// no longer part of the fight.
+	usedRemote[slot] = {frame, remote};
+
+	// Advance stored the local input before the first time this frame was played.
+	const Input mine = localInputs[slot].input;
+	if (local == 0) {
+		Step(current, params, mine, remote);
 	}
 	else {
-		localInputs[frame].input = PredictRemote(frame);
+		Step(current, params, remote, mine);
 	}
 }
 
@@ -44,44 +44,64 @@ Input Session::PredictRemote(int32_t frame) const
 	// TODO: repeat the input of lastConfirmed. Before anything has arrived, guess no buttons.
 	// `frame` is not needed for that. It is here for smarter guesses later.
 	(void)frame;
-
-	// this for now
-	return lastConfirmed;
+	return lastConfirmed < 0 ? Input{0} : remoteInputs[lastConfirmed % kHistory].input;
 }
 
 void Session::AddRemoteInput(int32_t frame, Input input)
 {
-	// TODO:
-	// - Ignore a frame that is already confirmed. A late duplicate must not overwrite a newer slot.
-	// - Store the input in remoteInputs, with its frame number.
-	// - Move lastConfirmed forward while the next frame's input is there. After a gap is filled, this can
-	//   be several frames at once.
-	// - If this frame was already played, compare with usedRemote. On a difference, lower firstWrong to
-	//   this frame, unless an earlier one is already wrong.
-	// Do not replay here: several inputs can arrive at once, and one replay should fix them all.
 	(void)frame;
 	(void)input;
+	// A duplicate. A very late one would also land in a slot that a newer frame uses by now.
+	if (frame <= lastConfirmed)
+	{
+		return;
+	}
+	remoteInputs[frame % kHistory] = {frame, input};
+
+	// A loop, because this input may fill a gap in front of others that came early.
+	while (remoteInputs[(lastConfirmed + 1) % kHistory].frame == lastConfirmed + 1)
+	{
+		++lastConfirmed;
+	}
+
+	// Frames from current.frame on have not been played, so there is no guess to check yet.
+	const bool wasPlayed = frame < current.frame;
+	if (wasPlayed && usedRemote[frame % kHistory].input != input)
+	{
+		// Keep the earliest: replaying from there also corrects every later frame.
+		firstWrong = firstWrong < 0 || frame < firstWrong ? frame : firstWrong;
+	}
 }
 
 void Session::Synchronize()
 {
-	// TODO:
-	// - Nothing to do if firstWrong is -1.
-	// - Remember which frame you are on, load the state saved for firstWrong, and call PlayFrame until you
-	//   are back on that frame. PlayFrame saves the corrected states and guesses again on the way.
-	// - Clear firstWrong.
+	if (firstWrong < 0)
+	{
+		return;
+	}
+	// Loading the state also sets current.frame back, so remember where to stop.
+	const int32_t present = current.frame;
+	current = saved[firstWrong % kHistory];
+	while (current.frame < present)
+	{
+		PlayFrame();
+	}
+	firstWrong = -1;
 }
 
 bool Session::Advance(Input localInput)
 {
+	// First, so that the new frame starts from a corrected present.
 	Synchronize();
 
-	// TODO:
-	// - Return false if playing this frame would go more than kMaxPrediction frames past lastConfirmed.
-	//   Do it before storing the local input, so a frame that was not played leaves no trace.
-	// - Store the local input for this frame, with its frame number.
-	// - PlayFrame, and return true.
-	(void)localInput;
-	return false;
+	const int32_t frame = current.frame;
+	if (frame - lastConfirmed > kMaxPrediction)
+	{
+		return false;
+	}
+	localInputs[frame % kHistory] = {frame, localInput};
+	PlayFrame();
+	return true;
 }
+
 } // namespace duel

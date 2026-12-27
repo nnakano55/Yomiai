@@ -78,8 +78,9 @@ the last checksum changes too. Copy the printed one into `Tests/DuelTests.cpp`.
 
 ## Where the netcode goes
 
-`DuelOnline.h` chooses the session that plays an online match. It is `LockstepSession` now, which waits
-for every input. `Session` in `DuelRollback.h` can take its place there without other changes.
+`DuelOnline.h` chooses the session that plays an online match. It is `Session` in `DuelRollback.h` now, which
+guesses late inputs and corrects itself. `LockstepSession`, which waits for every input, can take its place
+there without other changes.
 
 Inputs go out in `Room::TakeDatagrams` and come in through `Room::OnDatagram`. `DuelDirect.h` explains the link.
 Every datagram repeats the inputs the other player has not confirmed, so a lost one costs nothing once the

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DuelLockstep.h"
+#include "DuelRollback.h"
 #include "DuelSim.h"
 
 // One online match, from its first frame to its last. It knows nothing about the network or Unreal.
@@ -8,13 +9,13 @@
 namespace duel
 {
 // The session that plays the frames.
-// To use the rollback session: include DuelRollback.h, write `using MatchSession = Session;`, and set
-// kFixedInputDelay to a small number such as 2.
-using MatchSession = LockstepSession;
+// To go back to waiting for every input: write `using MatchSession = LockstepSession;`, and set
+// kFixedInputDelay to -1.
+using MatchSession = Session;
 
 // Frames between a press and its effect, the same for both players. -1 = choose from the ping, which
 // lockstep needs to run smoothly.
-constexpr int32_t kFixedInputDelay = -1;
+constexpr int32_t kFixedInputDelay = 2;
 constexpr int32_t kMaxInputDelay = 15;
 
 class DUELSIM_API OnlineMatch
