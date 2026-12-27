@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <deque>
 #include <functional>
+#include <map>
 #include <string>
 
 // Two rooms talking through a pretend server, without a network or Unreal.
@@ -23,6 +24,47 @@ void Check(bool ok, const char* what)
 	}
 }
 
+// The network between two sockets, with a home router in front of each.
+enum class Router
+{
+	Open,      // Lets everything in.
+	Normal,    // Lets in only answers: datagrams from an address this player has sent to.
+	Symmetric, // Also shows a different port to everyone it sends to, so nobody can be told the right one.
+	Blocked,   // No UDP at all.
+};
+
+struct Net
+{
+	static constexpr uint32_t kServer = 0x05050505;
+	Router router[2] = {Router::Normal, Router::Normal};
+	bool oneHome = false; // Both behind one router, which does not send its own address back inside.
+	bool on = false;
+	int32_t delay = 2;
+	int32_t jitter = 0;   // Up to this many ticks more, which also mixes up the order.
+	int32_t lossPercent = 0;
+	int32_t twicePercent = 0;
+	bool cut[2] = {false, false}; // Datagrams from player i disappear.
+	int32_t carried = 0;  // Datagrams that arrived.
+	uint32_t random = 4242;
+	std::vector<Endpoint> sentTo[2];
+
+	uint32_t Next(uint32_t limit)
+	{
+		random ^= random << 13;
+		random ^= random >> 17;
+		random ^= random << 5;
+		return random % limit;
+	}
+	uint32_t HomeIp(int who) const { return oneHome ? 0x0A000001u : 0x0A000001u + static_cast<uint32_t>(who); }
+	Endpoint Local(int who) const { return {0xC0A80102u + static_cast<uint32_t>(who), static_cast<uint16_t>(4000 + who)}; }
+	// How `to` sees datagrams from `who`.
+	Endpoint Outside(int who, Endpoint to) const
+	{
+		const uint16_t port = static_cast<uint16_t>(router[who] == Router::Symmetric ? 9000 + (to.ip * 31 + to.port) % 1000 : 7000 + who);
+		return {HomeIp(who), port};
+	}
+};
+
 // What Server/room_server.py does, for one room, with a delay counted in ticks.
 struct World
 {
@@ -35,6 +77,69 @@ struct World
 	std::string partial[2];
 	std::deque<std::pair<int32_t, std::string>> mail[2]; // For player i, and the tick it arrives.
 	std::function<std::string(int, std::string)> tamper;
+
+	struct Flying
+	{
+		int32_t at;
+		Endpoint from;
+		std::string bytes;
+	};
+	Net net;
+	std::vector<Flying> flying[2]; // For player i.
+	Endpoint seen[2];
+	int32_t inputsByServer = 0;
+
+	void Introduce()
+	{
+		seen[0] = seen[1] = Endpoint();
+		net.sentTo[0].clear();
+		net.sentTo[1].clear();
+		for (int i = 0; net.on && i < 2; ++i) Deliver(i, "UDP token" + std::to_string(i) + "\n");
+	}
+
+	static std::string Text(Endpoint e)
+	{
+		return std::to_string(e.ip >> 24) + "." + std::to_string(e.ip >> 16 & 255) + "." + std::to_string(e.ip >> 8 & 255) + "." + std::to_string(e.ip & 255) + ":" + std::to_string(e.port);
+	}
+
+	void SendUdp(int from, const Datagram& datagram)
+	{
+		if (!net.on || net.router[from] == Router::Blocked) return;
+		if (datagram.to == Endpoint())
+		{
+			Check(datagram.bytes == "DUEL HELLO token" + std::to_string(from) + " " + Text(net.Local(from)), "the token goes to the server");
+			const bool first = seen[from] == Endpoint();
+			seen[from] = net.Outside(from, {Net::kServer, 47800});
+			if (first && !(seen[1 - from] == Endpoint()))
+			{
+				for (int i = 0; i < 2; ++i)
+				{
+					Deliver(i, "DIRECT 00ff12340000beef " + Text(seen[1 - i]) + (net.oneHome ? " " + Text(net.Local(1 - i)) : "") + "\n");
+				}
+			}
+			return;
+		}
+		const int to = 1 - from;
+		Endpoint source;
+		if (net.oneHome && datagram.to == net.Local(to)) source = net.Local(from);
+		else
+		{
+			net.sentTo[from].push_back(datagram.to);
+			source = net.Outside(from, datagram.to);
+			if (net.oneHome || net.router[to] == Router::Blocked) return;
+			// The port must be the one that the receiver's router uses, and the router must be expecting this.
+			if (!(datagram.to == net.Outside(to, net.router[to] == Router::Open ? Endpoint{Net::kServer, 47800} : source))) return;
+			bool expected = net.router[to] == Router::Open;
+			for (const Endpoint& each : net.sentTo[to]) expected = expected || each == source;
+			if (!expected) return;
+		}
+		if (net.cut[from] || static_cast<int32_t>(net.Next(100)) < net.lossPercent) return;
+		const int32_t copies = static_cast<int32_t>(net.Next(100)) < net.twicePercent ? 2 : 1;
+		for (int32_t i = 0; i < copies; ++i)
+		{
+			flying[to].push_back({tick + net.delay + static_cast<int32_t>(net.Next(static_cast<uint32_t>(net.jitter) + 1)), source, datagram.bytes});
+		}
+	}
 
 	World() { cpus[1].random = 999; }
 
@@ -61,10 +166,12 @@ struct World
 			linked[from] = true;
 			Deliver(from, "JOINED ABCDE " + room[other].MyName() + "\n");
 			Deliver(other, "PEER " + room[from].MyName() + "\n");
+			Introduce();
 		}
 		else if (line.rfind("TELL ", 0) == 0 && linked[other])
 		{
 			std::string text = line.substr(5);
+			inputsByServer += text.rfind("IN ", 0) == 0;
 			if (tamper) text = tamper(from, text);
 			if (!text.empty()) mail[other].push_back({tick + delay, "FROM " + text + "\n"});
 		}
@@ -84,6 +191,8 @@ struct World
 		for (int i = 0; i < 2; ++i)
 		{
 			room[i].Tick(tick / 60.0);
+			if (net.on) room[i].SetLocalEndpoint(net.Local(i));
+			for (const Datagram& each : room[i].TakeDatagrams()) SendUdp(i, each);
 			partial[i] += room[i].TakeOutgoing();
 			for (size_t end; (end = partial[i].find('\n')) != std::string::npos;)
 			{
@@ -100,6 +209,18 @@ struct World
 				const std::string text = mail[i].front().second;
 				mail[i].pop_front();
 				Deliver(i, text);
+			}
+			for (size_t at = 0; at < flying[i].size();)
+			{
+				if (flying[i][at].at > tick)
+				{
+					++at;
+					continue;
+				}
+				const Flying each = flying[i][at];
+				flying[i].erase(flying[i].begin() + static_cast<std::ptrdiff_t>(at));
+				++net.carried;
+				room[i].OnDatagram(each.from, each.bytes.data(), each.bytes.size());
 			}
 		}
 	}
@@ -329,6 +450,171 @@ void TestGarbage()
 	Check(room.Stage() == RoomStage::Offline, "an endless line is refused");
 }
 
+bool Finished(World& w)
+{
+	w.PlayOut();
+	return w.BothAt(RoomStage::Lobby) && w.room[0].Notice() == w.room[1].Notice() && w.room[0].Notice().find(" won ") != std::string::npos;
+}
+
+void TestRouters()
+{
+	struct Case
+	{
+		Router a, b;
+		bool oneHome, direct;
+	};
+	for (const Case& c : {Case{Router::Open, Router::Open, false, true}, Case{Router::Normal, Router::Normal, false, true},
+		Case{Router::Normal, Router::Normal, true, true}, Case{Router::Symmetric, Router::Open, false, true},
+		Case{Router::Symmetric, Router::Normal, false, false}, Case{Router::Symmetric, Router::Symmetric, false, false},
+		Case{Router::Blocked, Router::Normal, false, false}, Case{Router::Normal, Router::Blocked, false, false}})
+	{
+		World w;
+		w.net.on = true;
+		w.net.router[0] = c.a;
+		w.net.router[1] = c.b;
+		w.net.oneHome = c.oneHome;
+		w.delay = 6;
+		w.Meet();
+		w.Run(120);
+		Check(w.room[0].IsDirect() == c.direct && w.room[1].IsDirect() == c.direct, c.direct ? "these routers let the players connect" : "these routers do not, and both know");
+		w.ReadyUp();
+		Check(Finished(w), "the match works either way");
+		Check(c.direct == (w.inputsByServer < 40), "inputs take the direct link exactly when it works");
+	}
+}
+
+void TestDirectIsFaster()
+{
+	World w;
+	w.net.on = true;
+	w.delay = 9; // 150 ms each way through the server, and 33 ms directly.
+	w.Meet();
+	w.Run(200);
+	Check(w.room[0].PingMs() >= 60 && w.room[0].PingMs() <= 110, "the ping is the direct one");
+	w.ReadyUp();
+	Check(w.room[0].InputDelay() <= 5, "so the input delay is short");
+	w.Run(30);
+	const int32_t before = w.room[0].Match()->Current().frame;
+	w.Run(300);
+	Check(w.room[0].Match()->Current().frame - before == 300, "and the match does not stutter");
+	Check(w.inputsByServer == 0, "without help from the server");
+	const int32_t behind = w.room[0].Match()->Current().frame - w.room[0].PeerFrame();
+	Check(behind >= 0 && behind <= 5 && w.room[0].PeerFrameAge() < 0.05, "PeerFrame follows the opponent");
+}
+
+void TestBadNetwork()
+{
+	for (int32_t loss : {5, 20, 60})
+	{
+		World w;
+		w.net.on = true;
+		w.net.lossPercent = loss;
+		w.net.twicePercent = 20;
+		w.net.jitter = 5;
+		w.delay = 6;
+		w.Meet();
+		w.Run(200);
+		for (int32_t rematch = 0; rematch < 3; ++rematch)
+		{
+			w.ReadyUp();
+			Check(w.BothAt(RoomStage::Playing), "the match starts");
+			Check(Finished(w), "lost, repeated and mixed up datagrams do not change the match");
+			w.Run(30);
+		}
+		Check(w.net.carried > 1000, "and it was played directly");
+	}
+}
+
+void TestLinkBreaks()
+{
+	for (int32_t which = 1; which <= 3; ++which) // One direction, the other, or both.
+	{
+		World w;
+		w.net.on = true;
+		w.delay = 4;
+		w.Meet();
+		w.Run(100);
+		w.ReadyUp();
+		w.Run(100);
+		Check(w.room[0].IsDirect() && w.room[1].IsDirect(), "it starts directly");
+		w.net.cut[0] = (which & 1) != 0;
+		w.net.cut[1] = (which & 2) != 0;
+		const int32_t before = w.room[0].Match()->Current().frame;
+		w.Run(60);
+		Check(w.room[0].Match() && w.room[0].Match()->Current().frame - before > 30, "a break costs less than half a second");
+		w.Run(300);
+		Check(!w.room[0].IsDirect() && !w.room[1].IsDirect(), "both notice");
+		w.net.cut[0] = w.net.cut[1] = false;
+		w.Run(150);
+		Check(w.room[0].IsDirect() && w.room[1].IsDirect(), "it comes back by itself");
+		Check(Finished(w), "and the match ends normally");
+	}
+}
+
+void TestDirectAfterLeaving()
+{
+	World w;
+	w.net.on = true;
+	w.Meet();
+	w.Run(60);
+	w.ReadyUp();
+	w.Run(60);
+	w.room[0].Leave();
+	w.Drop(0);
+	Check(!w.room[1].IsDirect(), "the link ends with the pair");
+	w.room[0].Join("ABCDE", "Back");
+	w.Run(60);
+	Check(w.room[0].IsDirect() && w.room[1].IsDirect(), "and a new pair gets a new one");
+	w.ReadyUp();
+	Check(Finished(w), "which works");
+}
+
+void TestBadDatagrams()
+{
+	Net random;
+	for (int32_t round = 0; round < 40; ++round)
+	{
+		World w;
+		w.net.on = true;
+		w.net.random += static_cast<uint32_t>(round);
+		w.Meet();
+		w.Run(60);
+		w.ReadyUp();
+		std::string real;
+		for (int32_t t = 0; t < 200; ++t)
+		{
+			w.Run(1);
+			if (!w.flying[0].empty()) real = w.flying[0].back().bytes;
+			std::string bytes = real;
+			// Strangers do not know the key. Everything after it is from a broken or cheating game.
+			if (!bytes.empty()) bytes[12 + random.Next(static_cast<uint32_t>(bytes.size()) - 12)] = static_cast<char>(random.Next(256));
+			bytes.resize(random.Next(4) == 0 ? random.Next(200) : bytes.size());
+			w.room[0].OnDatagram({random.Next(1000), 5}, bytes.data(), bytes.size());
+		}
+	}
+
+	World w;
+	w.net.on = true;
+	w.Meet();
+	w.Run(60);
+	w.ReadyUp();
+	w.Run(60);
+	std::string forged = w.flying[0].empty() ? std::string() : w.flying[0].back().bytes;
+	Check(forged.size() > 12, "there is a datagram to copy");
+	if (forged.size() <= 12) return;
+	const int32_t peerFrame = w.room[0].PeerFrame();
+	forged[5] = static_cast<char>(forged[5] ^ 1); // In the key.
+	w.room[0].OnDatagram({1, 1}, forged.data(), forged.size());
+	Check(w.room[0].PeerFrame() == peerFrame, "a datagram without the key is ignored");
+	Check(Finished(w), "and the match goes on");
+	w.net.on = false; // The lines below are not from the pretend server.
+	for (const char* line : {"DIRECT\n", "DIRECT zz 1.2.3.4:5\n", "UDP\n", "UDP x\nDIRECT 1 1.2.3:4 1.2.3.4.5:6 256.1.1.1:1 1.2.3.4:0 *: :\n"})
+	{
+		w.room[0].OnBytes(line, std::char_traits<char>::length(line));
+		w.Run(5);
+	}
+}
+
 void Run(const char* name, void (*test)())
 {
 	const int before = failures;
@@ -348,6 +634,12 @@ int main()
 	Run("Different rules or versions", TestDifferentRules);
 	Run("Drifting apart", TestDrift);
 	Run("Broken messages", TestGarbage);
+	Run("Direct links through home routers", TestRouters);
+	Run("A direct link is faster", TestDirectIsFaster);
+	Run("Lost, repeated and mixed up datagrams", TestBadNetwork);
+	Run("A direct link that breaks and comes back", TestLinkBreaks);
+	Run("A direct link after leaving", TestDirectAfterLeaving);
+	Run("Broken datagrams", TestBadDatagrams);
 	std::printf("%d failure(s)\n", failures);
 	return failures == 0 ? 0 : 1;
 }

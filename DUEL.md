@@ -20,11 +20,16 @@ One computer runs the room server. It needs only Python 3:
 In the game, press O. One player creates a room and gives the other its 5-letter code.
 Both players need the same version of the game. The host's tuning is used, and it is frozen during a match.
 
-The server's address is OnlineServer in `Config/DefaultGame.ini`. Every player must be able to reach TCP
-port 47800 on it, so a server at home needs that port forwarded for players elsewhere.
+The server's address is OnlineServer in `Config/DefaultGame.ini`. Every player must be able to reach
+port 47800 on it, so a server at home needs that port forwarded for players elsewhere, for both TCP and UDP.
+
+During a match, inputs go straight to the other player over UDP. If a router or firewall blocks that, they
+go through the server instead. The screen says "direct" or "through the server" next to the ping.
+A direct link shows each player's internet address to the other. `--no-direct` on the server turns it off.
 
 **Alone:** `Scripts/practice-online.sh` starts a server and a CPU opponent, and prints the code of its room.
 `Scripts/practice-online.sh 60` adds 60 ms of delay each way.
+`Scripts/practice-online.sh 60 10 5` also varies it by up to 10 ms and loses 5% of the datagrams.
 
 ## Tweak
 
@@ -44,6 +49,7 @@ once, even while playing.
 | The fighters' poses and colors | `Source/Yomiai/DuelFigure.cpp` |
 | Bars, labels and hitboxes on screen | `Source/Yomiai/DuelHUD.cpp` |
 | Rooms, ready and rematches | `Source/DuelSim/Private/DuelRoom.cpp` |
+| The direct link between players | `Source/DuelSim/Private/DuelDirect.cpp` |
 | The online screens | `ADuelHUD::DrawOnline` and `ADuelGameMode::HandleOnlineKeys` |
 | Gamepad buttons | `Source/Yomiai/DuelInput.cpp` |
 
@@ -74,8 +80,15 @@ the last checksum changes too. Copy the printed one into `Tests/DuelTests.cpp`.
 
 `DuelOnline.h` chooses the session that plays an online match. It is `LockstepSession` now, which waits
 for every input. `Session` in `DuelRollback.h` can take its place there without other changes.
-Inputs travel through the room server as text, in `Room::SetInput` and the `IN` part of `Room::OnPeerLine`.
-A direct UDP link would replace those two.
+
+Inputs go out in `Room::TakeDatagrams` and come in through `Room::OnDatagram`. `DuelDirect.h` explains the link.
+Every datagram repeats the inputs the other player has not confirmed, so a lost one costs nothing once the
+next arrives. An input that stays unconfirmed for longer than the ping plus 150 ms also goes through the server.
+Everything else, such as ready and checksums, always goes through the server.
+
+For time sync, `Room` has `PingMs()`, `PeerFrame()` and `PeerFrameAge()`. The opponent is now at about
+`PeerFrame() + 60 * (PeerFrameAge() + PingMs() / 2000.0)`, to compare with `Match()->Current().frame`.
+`PingMs()` is the worst of the last five measurements, one every half second. All three also work through the server.
 
 `OnlineMatch` also keeps a second copy of the fight that plays only real inputs. Callouts, the end of the
 match and the check that both games still agree use that one, so replayed frames cannot count twice.

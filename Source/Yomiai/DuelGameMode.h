@@ -17,7 +17,7 @@ class FDuelInput;
  * Runs the duel, on one screen or online: reads both players' buttons and advances the fight 60 times per second.
  * ADuelHUD draws the result.
  *
- * Online, duel::Room holds the match and FDuelConnection carries its text. The session that plays the
+ * Online, duel::Room holds the match and FDuelConnection carries its messages. The session that plays the
  * frames is chosen in DuelOnline.h.
  */
 UCLASS()
@@ -91,6 +91,7 @@ private:
 	bool bWasPlaying = false;
 	bool bAlwaysReady = false; // Started with -DuelRoom, for tests without a person.
 	duel::RoomStage LoggedStage = duel::RoomStage::Offline;
+	bool bLoggedDirect = false;
 
 	TSharedPtr<FDuelInput> PlayerInput;
 	FString LastResult;

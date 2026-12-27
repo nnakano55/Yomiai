@@ -2,6 +2,7 @@
 """Tests Server/room_server.py over real connections: python3 Tests/room_server_test.py"""
 
 import asyncio
+import socket
 import sys
 import unittest
 from pathlib import Path
@@ -34,6 +35,7 @@ class RoomServerTest(unittest.IsolatedAsyncioTestCase):
         b = await self.connect(f"JOIN 1 {code.lower()} ベン")
         self.assertEqual(await self.line(b[0]), f"JOINED {code} Ann")
         self.assertEqual(await self.line(a[0]), "PEER ベン")
+        self.tokens = [(await self.line(each[0])).removeprefix("UDP ") for each in (a, b)]
         return code, a, b
 
     async def test_messages_go_to_the_other_player_only(self):
@@ -107,6 +109,58 @@ class RoomServerTest(unittest.IsolatedAsyncioTestCase):
         got = [await self.line(b[0]) for _ in range(50)]
         self.assertEqual(got, [f"FROM {i}" for i in range(50)])
         self.assertGreaterEqual(asyncio.get_running_loop().time() - begin, 0.05)
+
+    def hello(self, token, own="192.168.1.5:4000"):
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(udp.close)
+        udp.bind(("127.0.0.1", 0))
+        udp.sendto(f"DUEL HELLO {token} {own}".encode(), ("127.0.0.1", self.port))
+        return udp.getsockname()[1]
+
+    async def test_players_learn_each_others_address(self):
+        _, a, b = await self.pair()
+        for junk in ("wrong", "\xff", self.tokens[0] + " x"):
+            self.hello(junk)
+        port_a = self.hello(self.tokens[0], "192.168.1.5:4000")
+        await asyncio.sleep(0.05)
+        self.hello(self.tokens[0], "192.168.1.6:4000")  # A copy changes nothing.
+        port_b = self.hello(self.tokens[1], "8.8.8.8:53")  # Not a home address, so nobody is sent there.
+        verb, key, *found = (await self.line(a[0])).split(" ")
+        self.assertEqual((verb, found), ("DIRECT", [f"127.0.0.1:{port_b}"]))
+        self.assertEqual(await self.line(b[0]), f"DIRECT {key} 127.0.0.1:{port_a} 192.168.1.5:4000")
+
+    async def test_tokens_end_with_the_pair(self):
+        _, a, b = await self.pair()
+        a[1].close()
+        self.assertEqual(await self.line(b[0]), "LEFT")
+        for token in self.tokens:
+            self.hello(token)
+        b[1].write(b"PING\n")
+        self.assertEqual(await self.line(b[0]), "PONG")
+
+    async def test_without_direct(self):
+        await self.serve(direct=False)
+        a = await self.connect("CREATE 1 A")
+        code = (await self.line(a[0])).removeprefix("ROOM ")
+        await self.connect(f"JOIN 1 {code} B")
+        self.assertEqual(await self.line(a[0]), "PEER B")
+        a[1].write(b"PING\n")
+        self.assertEqual(await self.line(a[0]), "PONG")
+
+    def test_places(self):
+        def places(to, about, own=None):
+            players = [room_server.Player(None), room_server.Player(None)]
+            players[0].seen, players[1].seen, players[1].own = (to, 1), (about, 2), own
+            return room_server.places(*players)
+
+        self.assertEqual(places("8.8.8.8", "9.9.9.9", ("10.0.0.2", 3)), ["9.9.9.9:2"])
+        self.assertEqual(places("8.8.8.8", "8.8.8.8", ("10.0.0.2", 3)), ["8.8.8.8:2", "10.0.0.2:3"])
+        self.assertEqual(places("10.0.0.3", "10.0.0.2"), ["10.0.0.2:2"])
+        # The room server runs at one player's home.
+        self.assertEqual(places("8.8.8.8", "127.0.0.1"), ["*:2"])
+        self.assertEqual(places("8.8.8.8", "10.0.0.2"), ["*:2"])
+        self.assertEqual(places("10.0.0.2", "127.0.0.1"), ["*:2"])
+        self.assertEqual(places("127.0.0.1", "8.8.8.8"), ["8.8.8.8:2"])
 
 
 if __name__ == "__main__":

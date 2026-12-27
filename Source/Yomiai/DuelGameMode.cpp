@@ -361,6 +361,13 @@ void ADuelGameMode::UpdateConnection()
 	{
 		Connection.Close();
 	}
+	Room.SetLocalEndpoint(Connection.GetLocalEndpoint());
+	Connection.UpdateDirect(Room.TakeDatagrams(), [this](duel::Endpoint From, const char* Data, size_t Size) { Room.OnDatagram(From, Data, Size); });
+	if (Room.IsDirect() != bLoggedDirect)
+	{
+		bLoggedDirect = Room.IsDirect();
+		UE_LOG(LogDuelOnline, Display, TEXT("%s. Ping %d ms."), bLoggedDirect ? TEXT("Direct link") : TEXT("No direct link"), Room.PingMs());
+	}
 	bWasPlaying = bWasPlaying && Room.Match() != nullptr;
 	if (bAlwaysReady)
 	{

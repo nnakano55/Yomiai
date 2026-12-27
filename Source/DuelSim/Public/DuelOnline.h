@@ -30,6 +30,8 @@ public:
 
 	// The opponent's real input. It can arrive twice or out of order.
 	void AddRemoteInput(int32_t frame, Input input);
+	// Every input of the opponent before this frame has arrived.
+	int32_t NextRemoteFrame() const { return nextRemoteFrame; }
 
 	// Plays one frame. False = waiting for the opponent.
 	bool Advance();
@@ -62,6 +64,7 @@ private:
 	int32_t delay;
 	int32_t winsNeeded;
 	int32_t nextInputFrame;
+	int32_t nextRemoteFrame = 0;
 	MatchSession session;
 	State confirmed;
 	InputSlot inputs[2][kSlots];

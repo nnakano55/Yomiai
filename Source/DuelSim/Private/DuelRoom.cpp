@@ -13,6 +13,8 @@ constexpr size_t kMaxLine = 8192;
 constexpr double kServerTimeout = 10.0;
 constexpr double kServerPingEvery = 2.0;
 constexpr double kPeerPingEvery = 0.5;
+constexpr double kLateSeconds = 0.15;   // On top of the ping. Room for several lost datagrams in a row.
+constexpr double kServerSeconds = 1.0;
 constexpr int32_t kParamCount = sizeof(Params) / sizeof(int32_t);
 constexpr int32_t kParamLimit = 1000000; // Far above any real setting, and small enough not to overflow.
 constexpr Input kAllButtons = InLeft | InRight | InLight | InHeavy | InRoll | InBlock | InLock | InJump | InUp | InDown;
@@ -140,6 +142,7 @@ void Room::Tick(double now)
 		nextPeerPing = now + kPeerPingEvery;
 		Tell(Line("PING", static_cast<int64_t>(now * 1000.0)));
 	}
+	SendLateInputs();
 	if (stage == RoomStage::Lobby && host && !SameParams(offered, myParams))
 	{
 		MakeOffer();
@@ -157,6 +160,106 @@ void Room::Send(const std::string& line)
 {
 	outgoing += line;
 	outgoing += '\n';
+}
+
+std::vector<Datagram> Room::TakeDatagrams()
+{
+	std::vector<Datagram> out;
+	if (localEndpoint.port != 0 && ((newInput && link.IsUp(time)) || link.IsDue(time, match.has_value())))
+	{
+		InputPacket packet;
+		if (match)
+		{
+			packet.rev = rev;
+			packet.ack = match->NextRemoteFrame();
+			packet.first = unconfirmed.empty() ? 0 : unconfirmed.front().frame;
+			for (const SentInput& each : unconfirmed)
+			{
+				if (packet.count < InputPacket::kMaxInputs)
+				{
+					packet.inputs[packet.count++] = each.input;
+				}
+			}
+		}
+		link.Send(time, localEndpoint, packet, out);
+	}
+	newInput = false;
+	return out;
+}
+
+void Room::OnDatagram(Endpoint from, const char* data, size_t size)
+{
+	InputPacket packet;
+	if (!link.Receive(time, from, data, size, packet) || !match || packet.rev != rev)
+	{
+		return;
+	}
+	if (!peerStarted)
+	{
+		peerStarted = true;
+		for (SentInput& each : unconfirmed) each.at = time; // Earlier copies came before START and were ignored.
+	}
+	size_t confirmed = 0;
+	while (confirmed < unconfirmed.size() && unconfirmed[confirmed].frame < packet.ack)
+	{
+		++confirmed;
+	}
+	unconfirmed.erase(unconfirmed.begin(), unconfirmed.begin() + static_cast<std::ptrdiff_t>(confirmed));
+	if (packet.first >= 0 && packet.first <= INT32_MAX - InputPacket::kMaxInputs)
+	{
+		for (int32_t i = 0; i < packet.count; ++i)
+		{
+			AcceptRemoteInput(packet.first + i, packet.inputs[i]);
+		}
+	}
+}
+
+void Room::AcceptRemoteInput(int32_t frame, Input input)
+{
+	const int32_t before = match->NextRemoteFrame();
+	match->AddRemoteInput(frame, input & kAllButtons);
+	// Counting only inputs without a gap before them keeps a nonsense frame number out of PeerFrame.
+	if (match->NextRemoteFrame() > before)
+	{
+		newestRemoteFrame = match->NextRemoteFrame() - 1;
+		newestRemoteAt = time;
+	}
+}
+
+void Room::SendInputsByServer()
+{
+	for (SentInput& each : unconfirmed)
+	{
+		if (!each.byServer)
+		{
+			each.byServer = true;
+			Tell(Line("IN", rev, each.frame, each.input));
+		}
+	}
+}
+
+void Room::SendLateInputs()
+{
+	if (!link.IsUp(time))
+	{
+		SendInputsByServer();
+		unconfirmed.clear(); // The server's connection loses nothing, so they need no repeating.
+		return;
+	}
+	// Nothing can be confirmed before START has reached the opponent, and that goes through the server.
+	const int32_t trip = PingMs() + (peerStarted ? 0 : serverPing.Worst());
+	for (const SentInput& each : unconfirmed)
+	{
+		if (!each.byServer && time - each.at > trip / 1000.0 + kLateSeconds)
+		{
+			serverUntil = time + kServerSeconds;
+			break;
+		}
+	}
+	if (time < serverUntil)
+	{
+		SendInputsByServer(); // And directly, whichever is faster.
+	}
 }
 
 void Room::Tell(const std::string& line) { Send("TELL " + line); }
@@ -213,11 +316,24 @@ void Room::OnServerLine(std::string_view line)
 		// Whoever stays keeps the room and becomes its host.
 		notice = peerName + (match ? " left during the match." : " left the room.");
 		match.reset();
+		unconfirmed.clear();
+		link = DirectLink();
 		laterOffer.clear();
 		peerName.clear();
 		host = true;
 		agreed = myReady = peerReady = false;
 		stage = RoomStage::Waiting;
+	}
+	else if (verb == "UDP")
+	{
+		if (stage == RoomStage::Lobby)
+		{
+			link.OnToken(line, time);
+		}
+	}
+	else if (verb == "DIRECT")
+	{
+		link.OnAddresses(line, host ? 0 : 1, time);
 	}
 	else if (verb == "SORRY")
 	{
@@ -231,7 +347,8 @@ void Room::EnterLobby(const std::string& name)
 	notice.clear();
 	stage = RoomStage::Lobby;
 	agreed = myReady = peerReady = false;
-	pingCount = 0;
+	serverPing = PingMeter();
+	link = DirectLink();
 	nextPeerPing = time;
 	if (host)
 	{
@@ -295,7 +412,7 @@ void Room::OnPeerLine(std::string_view line)
 		const int64_t now = static_cast<int64_t>(time * 1000.0);
 		if (Number(line, sent) && sent <= now && now - sent < 10000)
 		{
-			pings[pingCount++ % kPings] = static_cast<int32_t>(now - sent);
+			serverPing.Add(static_cast<int32_t>(now - sent));
 		}
 		return;
 	}
@@ -352,7 +469,7 @@ void Room::OnPeerLine(std::string_view line)
 		Input input = 0;
 		if (match && Number(line, frame) && Number(line, input))
 		{
-			match->AddRemoteInput(frame, input & kAllButtons);
+			AcceptRemoteInput(frame, input);
 		}
 	}
 	else if (verb == "SUM")
@@ -416,6 +533,11 @@ void Room::Begin(int32_t delay)
 {
 	notice.clear();
 	inputDelay = delay;
+	unconfirmed.clear();
+	serverUntil = 0.0;
+	peerStarted = false;
+	newestRemoteFrame = delay;
+	newestRemoteAt = time;
 	for (Sum& sum : sums[0]) sum = Sum();
 	for (Sum& sum : sums[1]) sum = Sum();
 	match.emplace(offered, host ? 0 : 1, delay, firstTo);
@@ -425,7 +547,9 @@ void Room::Begin(int32_t delay)
 void Room::SetInput(Input input)
 {
 	match->SetInput(input);
-	Tell(Line("IN", rev, match->LastInputFrame(), input));
+	unconfirmed.push_back({match->LastInputFrame(), input, time, false});
+	newInput = true;
+	SendLateInputs();
 }
 
 bool Room::StepConfirmed()
@@ -475,6 +599,8 @@ bool Room::FinishIfOver()
 
 void Room::EndMatch(const std::string& why)
 {
+	SendInputsByServer(); // The other game may still need my last inputs to finish.
+	unconfirmed.clear();
 	match.reset();
 	notice = why;
 	stage = RoomStage::Lobby;
@@ -493,13 +619,7 @@ void Room::EndMatch(const std::string& why)
 
 int32_t Room::PingMs() const
 {
-	// The worst of the latest few: a delay that is too short shows as stutter.
-	int32_t worst = 0;
-	for (int32_t i = 0; i < kPings && i < pingCount; ++i)
-	{
-		worst = pings[i] > worst ? pings[i] : worst;
-	}
-	return worst;
+	return link.IsUp(time) ? link.PingMs() : serverPing.Worst();
 }
 
 int32_t Room::DelayForPing() const

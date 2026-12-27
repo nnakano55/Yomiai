@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DuelDirect.h"
 #include "DuelOnline.h"
 
 #include <optional>
@@ -18,10 +19,13 @@
 //   SAME rev fingerprint               Guest: what my game makes of them. Both games must agree.
 //   READY rev 0|1
 //   START rev delay                    Host: both are ready, so begin.
-//   IN rev frame input                 One frame's buttons.
+//   IN rev frame input                 One frame's buttons, when they cannot go over the direct link.
 //   SUM rev frame checksum             Compared every second to catch the two games drifting apart.
 //   ABORT rev                          This match cannot go on.
 //   PING time, PONG time               Measures the ping between the players.
+//
+// Inputs go straight to the other player over UDP when that works. DuelDirect.h explains how. An input that
+// is not confirmed in time also goes through the server, so a bad direct link cannot stop a match.
 
 namespace duel
 {
@@ -51,6 +55,13 @@ public:
 	// Text to send since the last call.
 	std::string TakeOutgoing();
 
+	// The UDP side, for the owner of a UDP socket. Without SetLocalEndpoint everything uses the server.
+	// `local` is this computer's own address and the port of the socket.
+	void SetLocalEndpoint(Endpoint local) { localEndpoint = local; }
+	void OnDatagram(Endpoint from, const char* data, size_t size);
+	// Datagrams to send since the last call. Endpoint explains the addresses with a 0.
+	std::vector<Datagram> TakeDatagrams();
+
 	// The host's tuning is used for the match. Changing it in the lobby makes a new offer.
 	void SetMyParams(const Params& params) { myParams = params; }
 	void SetReady(bool ready);
@@ -72,6 +83,14 @@ public:
 	bool CanReady() const { return stage == RoomStage::Lobby && agreed; }
 	int32_t FirstTo() const { return firstTo; }
 	int32_t PingMs() const;
+	// Inputs are going straight to the other player, not through the server.
+	bool IsDirect() const { return link.IsUp(time); }
+
+	// For time sync, during a match. The frame the opponent was on when it sent its newest input that has
+	// arrived. It was sent about PingMs() / 2 before it arrived, and arrived PeerFrameAge() seconds ago.
+	// Compare with Match()->Current().frame.
+	int32_t PeerFrame() const { return newestRemoteFrame - inputDelay; }
+	double PeerFrameAge() const { return time - newestRemoteAt; }
 	int32_t InputDelay() const { return inputDelay; }
 	const std::string& Code() const { return code; }
 	const std::string& MyName() const { return myName; }
@@ -94,10 +113,12 @@ private:
 	void EndMatch(const std::string& why);
 	void AddSum(bool mine, int32_t frame, uint32_t sum);
 	int32_t DelayForPing() const;
+	void AcceptRemoteInput(int32_t frame, Input input);
+	void SendInputsByServer();
+	void SendLateInputs();
 
 	static constexpr int32_t kSumInterval = 60;
 	static constexpr int32_t kSums = 8;
-	static constexpr int32_t kPings = 5;
 
 	struct Sum
 	{
@@ -128,11 +149,26 @@ private:
 	int32_t inputDelay = 0;
 	Sum sums[2][kSums];
 
+	struct SentInput
+	{
+		int32_t frame;
+		Input input;
+		double at;
+		bool byServer; // Also sent through the server.
+	};
+	DirectLink link;
+	Endpoint localEndpoint;
+	std::vector<SentInput> unconfirmed; // My inputs that every datagram repeats, oldest first.
+	bool newInput = false;
+	bool peerStarted = false;           // The opponent's game has begun this match too.
+	double serverUntil = 0.0;           // The direct link was too slow, so use the server until then.
+	int32_t newestRemoteFrame = 0;
+	double newestRemoteAt = 0.0;
+
 	double time = 0.0;
 	double lastHeard = 0.0;
 	double nextServerPing = 0.0;
 	double nextPeerPing = 0.0;
-	int32_t pings[kPings] = {};
-	int32_t pingCount = 0;
+	PingMeter serverPing;
 };
 } // namespace duel

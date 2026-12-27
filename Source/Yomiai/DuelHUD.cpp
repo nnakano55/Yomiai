@@ -290,11 +290,12 @@ void ADuelHUD::DrawOnline(const ADuelGameMode& Mode)
 	const duel::Room& Room = Mode.GetRoom();
 	const float Middle = Canvas->ClipX * 0.5f;
 	const FString Notice = UTF8_TO_TCHAR(Room.Notice().c_str());
+	const TCHAR* const Link = Room.IsDirect() ? TEXT("direct") : TEXT("through the server");
 
 	if (Room.Match() != nullptr)
 	{
 		const float Y = Canvas->ClipY * GroundHeight + 60.0f * UiScale;
-		DrawLabel(FString::Printf(TEXT("First to %d   Ping %d ms   Input delay %d frames"), Room.FirstTo(), Room.PingMs(), Room.InputDelay()), QuietColor, Middle, Y, 1.2f, true);
+		DrawLabel(FString::Printf(TEXT("First to %d   Ping %d ms, %s   Input delay %d frames"), Room.FirstTo(), Room.PingMs(), Link, Room.InputDelay()), QuietColor, Middle, Y, 1.2f, true);
 		DrawLabel(Mode.IsAskingToLeave() ? TEXT("Press O again to leave the match") : TEXT("O leave   H hitboxes"), Mode.IsAskingToLeave() ? PunishColor : QuietColor, Middle, Y + 34.0f * UiScale, 1.2f, true);
 		if (Mode.IsWaitingForOpponent())
 		{
@@ -348,7 +349,7 @@ void ADuelHUD::DrawOnline(const ADuelGameMode& Mode)
 		Write(FString::Printf(TEXT("Room %s"), *Code), QuietColor, 1.6f);
 		Player(Room.MyName(), Room.IsReady(true), Room.IsHost());
 		Player(Room.PeerName(), Room.IsReady(false), !Room.IsHost());
-		Write(FString::Printf(TEXT("%s   Ping %d ms"), *FirstTo, Room.PingMs()), TextColor, 1.6f);
+		Write(FString::Printf(TEXT("%s   Ping %d ms, %s"), *FirstTo, Room.PingMs(), Link), TextColor, 1.6f);
 		Write(Room.CanReady() ? TEXT("Enter or A ready   O leave") : TEXT("O leave"), QuietColor, 1.3f);
 		Write(Room.IsHost() ? TEXT("Left and Right change the length. Your tuning is used.") : TEXT("The host chooses the length and the tuning."), QuietColor, 1.3f);
 		break;

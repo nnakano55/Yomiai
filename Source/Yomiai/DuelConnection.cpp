@@ -4,6 +4,7 @@
 #include "Async/Async.h"
 #include "HAL/PlatformTime.h"
 #include "IPAddress.h"
+#include "SocketTypes.h"
 #include "Sockets.h"
 
 namespace
@@ -11,8 +12,16 @@ namespace
 constexpr int32 DefaultPort = 47800; // Also in Server/room_server.py.
 constexpr double ConnectSeconds = 5.0;
 constexpr size_t MaxPending = 256 * 1024;
+constexpr int32 MaxDatagramsPerUpdate = 256;
 const TCHAR* const NoAnswer = TEXT("Could not reach the room server.");
 const TCHAR* const Lost = TEXT("Lost the connection to the room server.");
+
+duel::Endpoint ToEndpoint(const FInternetAddr& Address)
+{
+	uint32 Ip = 0;
+	Address.GetIp(Ip);
+	return {Ip, static_cast<uint16>(Address.GetPort())};
+}
 }
 
 FDuelConnection::~FDuelConnection()
@@ -43,20 +52,77 @@ void FDuelConnection::Open(const FString& Address)
 
 void FDuelConnection::Close()
 {
-	DestroySocket();
+	DestroySocket(Socket);
+	DestroySocket(DirectSocket);
+	LocalEndpoint = ServerEndpoint = duel::Endpoint();
 	Lookup = TFuture<FAddressInfoResult>();
 	Addresses.Reset();
 	Pending.clear();
 	State = EState::Closed;
 }
 
-void FDuelConnection::DestroySocket()
+void FDuelConnection::DestroySocket(FSocket*& Old)
 {
-	if (Socket != nullptr)
+	if (Old != nullptr)
 	{
-		Socket->Close();
-		ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Socket);
-		Socket = nullptr;
+		Old->Close();
+		ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Old);
+		Old = nullptr;
+	}
+}
+
+void FDuelConnection::OpenDirect()
+{
+	ISocketSubsystem* Subsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+	const TSharedRef<FInternetAddr> Mine = Subsystem->CreateInternetAddr(FNetworkProtocolTypes::IPv4);
+	const TSharedRef<FInternetAddr> Server = Subsystem->CreateInternetAddr(FNetworkProtocolTypes::IPv4);
+	if (Socket->GetProtocol() != FNetworkProtocolTypes::IPv4 || !Socket->GetPeerAddress(*Server))
+	{
+		return; // The room server introduces players by IPv4 only.
+	}
+	Socket->GetAddress(*Mine);
+
+	DirectSocket = Subsystem->CreateSocket(NAME_DGram, TEXT("Duel opponent"), FNetworkProtocolTypes::IPv4);
+	const TSharedRef<FInternetAddr> Any = Subsystem->CreateInternetAddr(FNetworkProtocolTypes::IPv4);
+	Any->SetAnyAddress();
+	Any->SetPort(0);
+	if (DirectSocket == nullptr || !DirectSocket->SetNonBlocking(true) || !DirectSocket->Bind(*Any))
+	{
+		DestroySocket(DirectSocket);
+		return;
+	}
+	ServerEndpoint = ToEndpoint(*Server);
+	LocalEndpoint = {ToEndpoint(*Mine).ip, static_cast<uint16>(DirectSocket->GetPortNo())};
+}
+
+void FDuelConnection::UpdateDirect(const std::vector<duel::Datagram>& Outgoing, TFunctionRef<void(duel::Endpoint, const char*, size_t)> OnDatagram)
+{
+	if (DirectSocket == nullptr)
+	{
+		return;
+	}
+	ISocketSubsystem* Subsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+	const TSharedRef<FInternetAddr> Address = Subsystem->CreateInternetAddr(FNetworkProtocolTypes::IPv4);
+	for (const duel::Datagram& Each : Outgoing)
+	{
+		Address->SetIp(Each.to.ip != 0 ? Each.to.ip : ServerEndpoint.ip);
+		Address->SetPort(Each.to.port != 0 ? Each.to.port : ServerEndpoint.port);
+		int32 Sent = 0;
+		DirectSocket->SendTo(reinterpret_cast<const uint8*>(Each.bytes.data()), static_cast<int32>(Each.bytes.size()), Sent, *Address);
+	}
+	uint8 Data[2048];
+	for (int32 Count = 0; Count < MaxDatagramsPerUpdate && DirectSocket != nullptr; ++Count)
+	{
+		int32 Size = 0;
+		if (DirectSocket->RecvFrom(Data, sizeof(Data), Size, *Address))
+		{
+			OnDatagram(ToEndpoint(*Address), reinterpret_cast<const char*>(Data), static_cast<size_t>(Size));
+		}
+		else if (Subsystem->GetLastErrorCode() == SE_EWOULDBLOCK)
+		{
+			break;
+		}
+		// Any other error is about one earlier datagram that could not be delivered. Windows reports those here.
 	}
 }
 
@@ -89,6 +155,7 @@ FString FDuelConnection::UpdateConnecting()
 		if (Socket->GetConnectionState() == SCS_Connected)
 		{
 			State = EState::Connected;
+			OpenDirect();
 			return FString();
 		}
 		ConnectToNext();
@@ -102,7 +169,7 @@ void FDuelConnection::ConnectToNext()
 	State = EState::Closed;
 	while (State == EState::Closed && !Addresses.IsEmpty())
 	{
-		DestroySocket();
+		DestroySocket(Socket);
 		const TSharedRef<FInternetAddr> Address = Addresses.Pop().Address->Clone();
 		Address->SetPort(Port);
 		Socket = Subsystem->CreateSocket(NAME_Stream, TEXT("Duel room"), Address->GetProtocolType());

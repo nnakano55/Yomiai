@@ -15,11 +15,20 @@ From the player:                      To the player:
                                           FROM text      (the other player's TELL)
                                           PONG
                                           SORRY reason   (then the connection closes)
+                                          UDP token
+                                          DIRECT key address address...
+
+The last two help the players reach each other directly. Each player sends "DUEL HELLO token its-own-address"
+to the same port over UDP. Once both have, each gets a key they share and the places where the other may be.
+An address of * is this server's own computer, by whatever address the player knows it.
+The server never answers over UDP, and the game also works without it.
+
 The 1 is the version of this protocol. What the players tell each other is in DuelRoom.h.
 """
 
 import argparse
 import asyncio
+import ipaddress
 import random
 import secrets
 import socket
@@ -45,6 +54,9 @@ class Player:
         self.writer = writer
         self.name = "Player"
         self.room = None
+        self.token = None
+        self.seen = None  # The (address, port) its UDP comes from.
+        self.own = None  # The same socket, as its own computer knows it.
 
     def send(self, line):
         if self.writer.is_closing():
@@ -63,9 +75,11 @@ class Room:
         return next((p for p in self.players if p is not player), None)
 
 
-class Server:
+class Server(asyncio.DatagramProtocol):
     def __init__(self, delay_ms=0, jitter_ms=0, max_players=200, max_per_address=20):
         self.rooms = {}
+        self.tokens = {}
+        self.udp = None  # Without it, everything goes through this server.
         self.addresses = Counter()
         self.delay = delay_ms / 1000
         self.jitter = jitter_ms / 1000
@@ -127,6 +141,29 @@ class Server:
         player.room = room
         player.send(f"JOINED {room.code} {host.name}")
         host.send(f"PEER {player.name}")
+        if self.udp is not None:
+            for each in room.players:
+                each.token, each.seen = secrets.token_hex(8), None
+                self.tokens[each.token] = each
+                each.send(f"UDP {each.token}")
+
+    def datagram_received(self, data, address):
+        words = data[:100].decode("ascii", "replace").split(" ")
+        if len(words) != 4 or words[:2] != ["DUEL", "HELLO"]:
+            return
+        player = self.tokens.pop(words[2], None)  # Only the first one counts.
+        if player is None:
+            return
+        player.token = None
+        player.seen, player.own = address[:2], parse_address(words[3])
+        other = player.room.other(player)
+        if other is not None and other.seen is not None:
+            key = secrets.token_hex(8)
+            for to, about in ((player, other), (other, player)):
+                to.send(f"DIRECT {key} {' '.join(places(to, about))}")
+
+    def error_received(self, error):
+        pass  # An unreachable player's network said so. The connection itself will tell.
 
     async def serve(self, player, reader):
         loop = asyncio.get_running_loop()
@@ -167,6 +204,9 @@ class Server:
         if room is None:
             return
         player.room = None
+        for each in room.players:
+            self.tokens.pop(each.token, None)
+            each.token = each.seen = None
         room.players.remove(player)
         if room.players:
             room.players[0].send("LEFT")
@@ -184,21 +224,67 @@ def clean_name(name):
     return "".join(c for c in name if c.isprintable()).strip()[:MAX_NAME] or "Player"
 
 
-async def start(host, port, **options):
-    return await asyncio.start_server(Server(**options).handle, host, port, limit=MAX_LINE)
+def parse_address(text):
+    host, _, port = text.partition(":")
+    try:
+        found = ipaddress.IPv4Address(host), int(port)
+    except ValueError:
+        return None
+    # Only home networks and this computer: nobody can point the other player's game at a stranger.
+    return (host, found[1]) if not found[0].is_global and 0 < found[1] < 65536 else None
+
+
+def places(to, about):
+    """Where the player `to` should look for the player `about`."""
+    mine, its = ipaddress.ip_address(to.seen[0]), ipaddress.ip_address(about.seen[0])
+    # Someone on this server's computer or network, whose address means nothing from outside. Outside, it is
+    # reached at this server's address.
+    near = (its.is_loopback and not mine.is_loopback) or (mine.is_global and not its.is_global)
+    found = [f"{'*' if near else its}:{about.seen[1]}"]
+    if mine == its and about.own is not None:
+        found.append(f"{about.own[0]}:{about.own[1]}")  # In one home. Few routers send this back inside.
+    return list(dict.fromkeys(found))
+
+
+class Running:
+    """The TCP and UDP sides together."""
+
+    def __init__(self, tcp, udp):
+        self.tcp = tcp
+        self.udp = udp
+        self.sockets = tcp.sockets
+
+    def close(self):
+        self.tcp.close()
+        if self.udp is not None:
+            self.udp.close()
+
+
+async def start(host, port, direct=True, **options):
+    server = Server(**options)
+    tcp = await asyncio.start_server(server.handle, host, port, limit=MAX_LINE)
+    if direct:
+        port = tcp.sockets[0].getsockname()[1]
+        try:
+            server.udp, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                lambda: server, local_addr=(host, port), family=socket.AF_INET)
+        except OSError as problem:
+            print(f"No direct connections, because UDP port {port} cannot be used: {problem}", flush=True)
+    return Running(tcp, server.udp)
 
 
 async def main():
     parser = argparse.ArgumentParser(description="Room server for the duel.")
     parser.add_argument("--host", default="0.0.0.0", help="127.0.0.1 allows only this computer")
     parser.add_argument("--port", type=int, default=47800)
-    parser.add_argument("--delay-ms", type=float, default=0, help="one-way delay between the players")
+    parser.add_argument("--delay-ms", type=float, default=0, help="one-way delay for what goes through this server")
     parser.add_argument("--jitter-ms", type=float, default=0, help="up to this much more, at random")
+    parser.add_argument("--no-direct", action="store_true", help="send everything through this server")
     args = parser.parse_args()
-    server = await start(args.host, args.port, delay_ms=args.delay_ms, jitter_ms=args.jitter_ms)
-    print(f"Room server on {args.host}, port {args.port}. Ctrl+C stops it.", flush=True)
-    async with server:
-        await server.serve_forever()
+    server = await start(args.host, args.port, delay_ms=args.delay_ms, jitter_ms=args.jitter_ms, direct=not args.no_direct)
+    print(f"Room server on {args.host}, port {args.port} (TCP and UDP). Ctrl+C stops it.", flush=True)
+    async with server.tcp:
+        await server.tcp.serve_forever()
 
 
 if __name__ == "__main__":

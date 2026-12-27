@@ -38,6 +38,10 @@ void OnlineMatch::AddRemoteInput(int32_t frame, Input input)
 		slot = {frame, input};
 		session.AddRemoteInput(frame, input);
 	}
+	while (inputs[1 - local][nextRemoteFrame % kSlots].frame == nextRemoteFrame)
+	{
+		++nextRemoteFrame;
+	}
 }
 
 bool OnlineMatch::Advance()
