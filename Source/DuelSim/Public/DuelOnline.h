@@ -16,6 +16,7 @@ using MatchSession = Session;
 // Frames between a press and its effect, the same for both players. -1 = choose from the ping, which
 // lockstep needs to run smoothly.
 constexpr int32_t kFixedInputDelay = 2;
+static_assert(kFixedInputDelay < kOpeningFrames, "A roll button held at the start of a match would come too late to dash");
 constexpr int32_t kMaxInputDelay = 15;
 
 class DUELSIM_API OnlineMatch

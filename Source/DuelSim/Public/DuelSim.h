@@ -106,6 +106,7 @@ struct Fighter
 	int32_t regenDelay;
 	int32_t lastInput;
 	int32_t dashHeld;     // Frames the roll button has been held. 0 = up, or used up until the next press.
+	int32_t openingDash;  // 1 = the roll button is still held from before the round, and no direction was held yet.
 	int32_t rollDirection; // The last direction held during that press.
 	int32_t afterRoll;    // Frames left in which an attack still comes out as a rolling one.
 	int32_t buffered;     // A button pressed a little early, waiting to come out.
@@ -125,7 +126,11 @@ struct State
 };
 
 static_assert(std::is_trivially_copyable_v<State>, "State must stay a plain copy");
-static_assert(sizeof(State) == sizeof(int32_t) * (6 + 2 * 28), "State must have no padding");
+static_assert(sizeof(State) == sizeof(int32_t) * (6 + 2 * 29), "State must have no padding");
+
+// In a match's first frames, a held roll button counts as held from before the round: nobody can press it
+// that fast, and online the first inputs only arrive after the input delay.
+constexpr int32_t kOpeningFrames = 4;
 
 DUELSIM_API State MakeState(const Params& params);
 DUELSIM_API void Step(State& state, const Params& params, Input input0, Input input1);

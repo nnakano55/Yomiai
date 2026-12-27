@@ -24,7 +24,8 @@ struct AttackParams
 	int32_t hitAdvantage;    // Frames the attacker can act before the defender, after a hit.
 	int32_t blockAdvantage;  // The same after a block. Negative: the defender acts first.
 	int32_t blockStamina;    // Stamina the defender loses by blocking it.
-	int32_t pushback;        // How far the defender is pushed on hit or block.
+	int32_t pushback;        // How far the defender is pushed on hit.
+	int32_t blockPushback;   // The same on block. A guard break pushes nobody.
 };
 
 // What makes a missed swing punishable. Its recovery grows if it touched nobody, and its sword arm can
@@ -67,7 +68,7 @@ struct BackstabParams
 struct Params
 {
 	// Light: slower than a jab, so that a hit starts a guess and not a combo.
-	AttackParams light{12, 3, 16, 17000, 6000, 18, 1800, 4, 3, 2000, 2000};
+	AttackParams light{12, 3, 16, 17000, 6000, 18, 1800, 4, 3, 2000, 2000, 6000};
 	// The sword goes out first and the body follows, so the startup stays at a safe distance and
 	// the recovery does not. The sword covers the step from the start: moving it changes no range.
 	int32_t lightStepDelay = 0;        // The step starts this many frames after the sword is out.
@@ -75,35 +76,36 @@ struct Params
 	WhiffParams lightWhiff{12, 9000, 10};
 
 	// Heavy: its startup counts from the release, so a tap lands after minFrames + startup.
-	AttackParams heavy{12, 4, 24, 19000, 10000, 28, 3000, 6, 5, 4000, 4000};
+	AttackParams heavy{12, 4, 24, 19000, 10000, 28, 3000, 6, 5, 4000, 4000, 11000};
 	ChargeParams heavyCharge{12, 48, 55, 18};
 	WhiffParams heavyWhiff{18, 9500, 12};
 
 	BackstabParams backstab{
 		18000, 8, 2, 15000,
 		60, 24, 45, 15000,
-		{20, 3, 24, 17000, 4000, 20, 1800, 2, 1, 2000, 2000}};
+		{20, 3, 24, 17000, 4000, 20, 1800, 2, 1, 2000, 2000, 6000}};
 
 	// Against an opponent whose guard was broken. Only startup, recovery, reach, damage and pushback matter.
-	AttackParams riposte{8, 1, 45, 20000, 0, 45, 0, 10, 0, 0, 15000};
+	// It cannot be blocked.
+	AttackParams riposte{8, 1, 45, 20000, 0, 45, 0, 10, 0, 0, 15000, 0};
 
 	// Attacks out of a dash. The step carries the dash on during the startup. A miss costs the same
 	// extra recovery as a light or a heavy.
-	AttackParams dashLight{14, 4, 20, 19000, 10000, 20, 2000, 6, 1, 2000, 3000};
-	AttackParams dashHeavy{24, 5, 26, 20000, 20000, 38, 3200, 10, 4, 4500, 5000};
+	AttackParams dashLight{14, 4, 20, 19000, 10000, 20, 2000, 6, 1, 2000, 3000, 7000};
+	AttackParams dashHeavy{24, 5, 26, 20000, 20000, 38, 3200, 10, 4, 4500, 5000, 13000};
 
 	// Low attacks: out of a roll, and the same ones out of a crouch. Quicker than standing ones and better
 	// on hit and on block, but too low for a jumping opponent.
 	// Never charged. A miss costs the same extra recovery as a light or a heavy.
-	AttackParams rollLight{11, 3, 20, 17000, 5000, 18, 1800, 10, 4, 2000, 2000};
-	AttackParams rollHeavy{20, 4, 24, 21000, 9000, 32, 3000, 11, 6, 4000, 4000};
+	AttackParams rollLight{11, 3, 20, 17000, 5000, 18, 1800, 10, 4, 2000, 2000, 5000};
+	AttackParams rollHeavy{20, 4, 24, 21000, 9000, 32, 3000, 11, 6, 4000, 4000, 10000};
 
 	// Air attacks: one per jump, started at any point of it. Near the ground they still come out
 	// after landing. Recovery counts from the landing, or from the end of the swing if that is later.
 	// The advantages shrink by one for every frame from the hit until then: hit low to stay ahead.
 	// A low jump heavy guarantees a crouching light, as the reward for a hard read.
-	AttackParams airLight{8, 6, 10, 15000, 0, 16, 1800, 12, 8, 2000, 2000};
-	AttackParams airHeavy{14, 5, 14, 17000, 0, 30, 3000, 17, 8, 4000, 4000};
+	AttackParams airLight{8, 6, 10, 15000, 0, 16, 1800, 12, 8, 2000, 2000, 6000};
+	AttackParams airHeavy{14, 5, 14, 17000, 0, 30, 3000, 17, 8, 4000, 4000, 10000};
 
 	int32_t rollFrames = 32;
 	int32_t rollInvulnerable = 14;     // Counted from the first frame of the roll.
@@ -131,6 +133,7 @@ struct Params
 	int32_t crouchWalkPercent = 50;    // Of both speeds, while crouching.
 
 	// Dash: hold the roll button and a direction. Letting go sooner rolls instead.
+	// Already holding it when a round starts dashes at once, and with no direction toward the opponent.
 	int32_t dashHoldFrames = 10;       // The longest press that still counts as a roll.
 	int32_t dashSpeed = 1100;          // Units per frame.
 	int32_t dashStamina = 25;          // Per frame. At zero the dash ends, until the next press.

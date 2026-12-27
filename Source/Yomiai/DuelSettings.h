@@ -51,9 +51,13 @@ struct FDuelAttackTuning
 	UPROPERTY(EditAnywhere, Category = "Attack", meta = (ClampMin = "0", ClampMax = "1000"))
 	int32 BlockStamina = 0;
 
-	/** How far the defender is pushed. */
+	/** How far the defender is pushed when the attack hits. */
 	UPROPERTY(EditAnywhere, Category = "Attack", meta = (ClampMin = "0", ClampMax = "1000", Units = "cm"))
 	int32 Pushback = 0;
+
+	/** How far the defender is pushed when they block it. A guard break pushes nobody. */
+	UPROPERTY(EditAnywhere, Category = "Attack", meta = (ClampMin = "0", ClampMax = "1000", Units = "cm"))
+	int32 PushbackOnBlock = 0;
 
 	void FromParams(const duel::AttackParams& In);
 	duel::AttackParams ToParams() const;

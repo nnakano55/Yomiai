@@ -26,10 +26,18 @@ Params WithoutHitStop()
 	return p;
 }
 
+// Past the first frames, in which a held roll button dashes at once. See TestOpeningDash.
+State Running(const Params& params)
+{
+	State s = MakeState(params);
+	s.frame = kOpeningFrames;
+	return s;
+}
+
 struct Fight
 {
 	Params params = WithoutHitStop();
-	State s = MakeState(params);
+	State s = Running(params);
 
 	void Place(int32_t cmApart)
 	{
@@ -312,6 +320,91 @@ void TestDash()
 		landed[dash] = f.s.p[0].x - from;
 	}
 	CHECK(landed[1] - landed[0] == p.dashJumpDistance - p.jumpForwardDistance);
+}
+
+// Holding the roll button when a round starts dashes at once: the way you hold, or else at the opponent.
+void TestOpeningDash()
+{
+	const Params p;
+	for (int32_t round : {1, 2})
+	{
+		// Online, the first inputs of a match are empty.
+		for (int32_t late = 0; late < (round == 1 ? kOpeningFrames : 1); ++late)
+		{
+			for (int32_t player : {0, 1})
+			{
+				const Input toward = player == 0 ? InRight : InLeft;
+				const Input away = player == 0 ? InLeft : InRight;
+				for (Input way : {kNone, toward, away})
+				{
+					Fight f;
+					f.s = MakeState(p);
+					const Fighter& me = f.s.p[player];
+					const auto hold = [&](Input input) { player == 0 ? f.Do(input, kNone) : f.Do(kNone, input); };
+					if (round == 2)
+					{
+						f.s.p[1 - player].health = 0;
+						while (f.s.round == 1) hold(InRoll | way);
+					}
+					f.Wait(late);
+					const int32_t facing = me.facing;
+					hold(InRoll | way);
+					if (way == away)
+					{
+						CHECK(me.action == Action::Turn);
+						for (int32_t t = 0; t < p.manualTurnFrames; ++t) hold(InRoll | way);
+					}
+					CHECK(me.action == Action::Dash && me.facing == (way == away ? -facing : facing));
+					hold(InRoll | way);
+					CHECK(me.action == Action::Dash);
+					hold(kNone); // Letting go stops, and does not roll.
+					CHECK(me.action != Action::Dash && me.action != Action::Roll);
+					for (int32_t t = 0; t < 30; ++t) hold(kNone);
+					hold(InRoll);
+					CHECK(me.action == Action::Free); // A later press waits as usual.
+					hold(kNone);
+					CHECK(me.action == Action::Roll);
+				}
+			}
+		}
+	}
+
+	// Let go before the round starts: nothing happens.
+	Fight early;
+	early.s.p[1].health = 0;
+	while (early.s.round == 1) early.Do(early.s.roundOver > 1 || early.s.roundOver == 0 ? InRoll : kNone, kNone);
+	early.Do(kNone, kNone);
+	CHECK(early.s.p[0].action == Action::Free);
+
+	// An attack out of it is a dash attack. After it, the button alone no longer dashes.
+	Fight attack;
+	attack.s = MakeState(p);
+	attack.Do(InRoll, kNone);
+	attack.Do(InRoll | InLight, kNone);
+	CHECK(attack.s.p[0].action == Action::DashLight);
+	for (int32_t t = 0; t < 90; ++t) attack.Do(InRoll, kNone);
+	CHECK(attack.s.p[0].action == Action::Free);
+}
+
+// Each attack pushes a blocker by its own distance, apart from the one for a hit.
+void TestBlockPushback()
+{
+	for (Input guard : {kNone, InBlock})
+	{
+		Fight f;
+		f.params.light.pushback = 1500;
+		f.params.light.blockPushback = 7700;
+		f.Place(130);
+		const int32_t start = f.s.p[1].x;
+		f.Do(InLight, guard);
+		while (f.s.p[1].action != Action::HitStun && f.s.p[1].action != Action::BlockStun) f.Do(kNone, guard);
+		CHECK(f.s.p[1].x - start == (guard ? 7700 : 1500));
+	}
+	const Params p;
+	for (const AttackParams* a : {&p.light, &p.heavy, &p.dashLight, &p.dashHeavy, &p.rollLight, &p.rollHeavy, &p.airLight, &p.airHeavy, &p.backstab.stab})
+	{
+		CHECK(a->blockPushback > a->pushback);
+	}
 }
 
 // A light or a heavy right after a roll, or from a crouch, is a low attack.
@@ -1504,7 +1597,7 @@ void TestRandomPlayAndReplay()
 	}
 	// The same number must come out of every compiler and platform. It changes when you
 	// change a rule or a value in DuelParams.h: then copy the printed checksum here.
-	CHECK(Checksum(s) == 0x37c03c41u);
+	CHECK(Checksum(s) == 0xf17c922eu);
 }
 
 // Swapping the players must mirror the fight exactly.
@@ -1745,6 +1838,8 @@ int main()
 		{"whiff punish", TestWhiffPunish},
 		{"walking while blocking", TestBlockWalk},
 		{"dash and roll share a button", TestDash},
+		{"opening a round with a dash", TestOpeningDash},
+		{"pushback on block", TestBlockPushback},
 		{"guarding in a dash", TestDashGuard},
 		{"dash attacks", TestDashAttacks},
 		{"rolling and crouching attacks", TestLowAttacks},

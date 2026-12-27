@@ -357,9 +357,21 @@ void FinishAction(Fighter& f, const Fighter& other, const Params& params)
 	Enter(f, Action::Free, 0);
 }
 
+// The roll button was already down when the round started: dash without the usual wait.
+void OpenWithDash(Fighter& f, const Params& params)
+{
+	f.lastInput |= InRoll;
+	f.dashHeld = params.dashHoldFrames + 1;
+	f.openingDash = 1;
+}
+
 // A short press of the roll button rolls when it is let go. A longer one dashes. Returns the roll.
 int32_t HoldRollButton(Fighter& f, const Params& params, Input input)
 {
+	if (!(input & InRoll) || HeldDirection(input) != 0 || !CanAct(f))
+	{
+		f.openingDash = 0; // From here on, the button works as usual.
+	}
 	if (input & InRoll)
 	{
 		const bool pressed = (f.lastInput & InRoll) == 0;
@@ -375,7 +387,8 @@ int32_t HoldRollButton(Fighter& f, const Params& params, Input input)
 
 bool WantsToDash(const Fighter& f, const Fighter& other, const Params& params, Input input)
 {
-	const int32_t held = HeldDirection(input);
+	const bool opening = f.openingDash && !IsBehind(f, other);
+	const int32_t held = HeldDirection(input) != 0 ? HeldDirection(input) : opening ? f.facing : 0;
 	if (!CanAct(f) || held == 0 || f.dashHeld <= params.dashHoldFrames || f.stamina <= 0)
 	{
 		return false;
@@ -758,7 +771,7 @@ void ApplyOutcome(State& s, const State& before, const Params& params, int32_t a
 		}
 		else
 		{
-			defender.x += was.facing * attack->pushback;
+			defender.x += was.facing * attack->blockPushback;
 			Enter(defender, Action::BlockStun, Max(1, stun + attack->blockAdvantage));
 			defender.events |= EvBlocked;
 		}
@@ -867,6 +880,10 @@ void PlaceFighters(State& s, const Params& params)
 		f.action = Action::Free;
 		f.health = params.maxHealth;
 		f.stamina = params.maxStamina;
+		if (heldButtons & InRoll)
+		{
+			OpenWithDash(f, params);
+		}
 	}
 }
 
@@ -947,6 +964,10 @@ void Step(State& s, const Params& params, Input input0, Input input1)
 		{
 			// The round is over: finish what was started, but take no new orders.
 			s.p[i].dashHeld = s.roundOver > 0 ? 0 : s.p[i].dashHeld;
+			if (s.frame < kOpeningFrames && (inputs[i] & ~s.p[i].lastInput & InRoll))
+			{
+				OpenWithDash(s.p[i], params);
+			}
 			Act(s.p[i], before.p[1 - i], params, s.roundOver > 0 ? Input{0} : inputs[i]);
 			s.p[i].lastInput = inputs[i];
 		}
@@ -1034,6 +1055,7 @@ uint32_t Checksum(const State& s)
 		add(f.regenDelay);
 		add(f.lastInput);
 		add(f.dashHeld);
+		add(f.openingDash);
 		add(f.rollDirection);
 		add(f.afterRoll);
 		add(f.buffered);

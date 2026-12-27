@@ -30,6 +30,7 @@ void FDuelAttackTuning::FromParams(const duel::AttackParams& In)
 	AdvantageOnBlock = In.blockAdvantage;
 	BlockStamina = In.blockStamina / StaminaUnits;
 	Pushback = In.pushback / duel::kUnitsPerCm;
+	PushbackOnBlock = In.blockPushback / duel::kUnitsPerCm;
 }
 
 duel::AttackParams FDuelAttackTuning::ToParams() const
@@ -46,6 +47,7 @@ duel::AttackParams FDuelAttackTuning::ToParams() const
 	Out.blockAdvantage = AdvantageOnBlock;
 	Out.blockStamina = BlockStamina * StaminaUnits;
 	Out.pushback = Pushback * duel::kUnitsPerCm;
+	Out.blockPushback = PushbackOnBlock * duel::kUnitsPerCm;
 	return Out;
 }
 
