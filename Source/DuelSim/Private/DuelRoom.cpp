@@ -15,6 +15,7 @@ constexpr double kServerPingEvery = 2.0;
 constexpr double kPeerPingEvery = 0.5;
 constexpr double kLateSeconds = 0.15;   // On top of the ping. Room for several lost datagrams in a row.
 constexpr double kServerSeconds = 1.0;
+constexpr double kSilentSeconds = 0.25; // After this long without an input, the opponent may be waiting too.
 constexpr int32_t kParamCount = sizeof(Params) / sizeof(int32_t);
 constexpr int32_t kParamLimit = 1000000; // Far above any real setting, and small enough not to overflow.
 constexpr Input kAllButtons = InLeft | InRight | InLight | InHeavy | InRoll | InBlock | InLock | InJump | InUp | InDown;
@@ -538,6 +539,8 @@ void Room::Begin(int32_t delay)
 	peerStarted = false;
 	newestRemoteFrame = delay;
 	newestRemoteAt = time;
+	timeSync = TimeSync();
+	syncedAt = time;
 	for (Sum& sum : sums[0]) sum = Sum();
 	for (Sum& sum : sums[1]) sum = Sum();
 	match.emplace(offered, host ? 0 : 1, delay, firstTo);
@@ -550,6 +553,40 @@ void Room::SetInput(Input input)
 	unconfirmed.push_back({match->LastInputFrame(), input, time, false});
 	newInput = true;
 	SendLateInputs();
+}
+
+bool Room::Advance()
+{
+	if (!match || ShouldHold())
+	{
+		return false;
+	}
+	if (!match->Advance())
+	{
+		timeSync.OnWaited();
+		return false;
+	}
+	return true;
+}
+
+bool Room::ShouldHold()
+{
+	// Frames that catch up after a hitch are played at the same moment, so only the first tells anything.
+	// Before the opponent's second input, PeerFrame is only where the match starts.
+	if (time <= syncedAt || PeerFrame() <= 0)
+	{
+		return false;
+	}
+	syncedAt = time;
+	if (PeerFrameAge() > kSilentSeconds)
+	{
+		timeSync.Forget();
+		return false;
+	}
+	// PingMs is on the high side when the ping varies. Then both games believe they are a bit behind, so
+	// neither slows down for nothing.
+	const double peerNow = PeerFrame() + 60.0 * (PeerFrameAge() + PingMs() / 2000.0);
+	return timeSync.ShouldHold(match->Current().frame - peerNow);
 }
 
 bool Room::StepConfirmed()

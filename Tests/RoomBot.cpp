@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -20,7 +21,8 @@
 // An opponent for trying online play alone: the CPU, joining your room over a real connection.
 //
 //   room_bot CODE              Joins that room on this computer's server.
-//   room_bot new               Creates a room and prints its code.
+//   room_bot new               Creates a room and prints its code. Once you join, it leaves and comes back, which
+//                              makes you the host. So the match uses your tuning, which this program cannot know.
 //   room_bot CODE host port
 //   room_bot CODE host port delay jitter loss
 //                              Makes its direct link worse, both ways: ms of delay, up to this many ms more at
@@ -109,23 +111,14 @@ private:
 	duel::Endpoint local, server;
 	std::vector<Waiting> sending, receiving;
 };
-} // namespace
 
-int main(int argc, char** argv)
+// Returns the socket, or -1.
+int Connect(const char* host, const char* port)
 {
-	if (argc < 2)
-	{
-		std::fprintf(stderr, "Usage: room_bot CODE|new [host] [port] [delay ms] [jitter ms] [loss percent]\n");
-		return 2;
-	}
 	addrinfo hints{};
 	hints.ai_socktype = SOCK_STREAM;
 	addrinfo* found = nullptr;
-	if (getaddrinfo(argc > 2 ? argv[2] : "127.0.0.1", argc > 3 ? argv[3] : "47800", &hints, &found) != 0)
-	{
-		std::fprintf(stderr, "Unknown host.\n");
-		return 1;
-	}
+	if (getaddrinfo(host, port, &hints, &found) != 0) return -1;
 	int link = -1;
 	for (addrinfo* each = found; each != nullptr && link < 0; each = each->ai_next)
 	{
@@ -137,30 +130,48 @@ int main(int argc, char** argv)
 		}
 	}
 	freeaddrinfo(found);
+	const int on = 1;
+	if (link >= 0) setsockopt(link, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+	return link;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+	if (argc < 2)
+	{
+		std::fprintf(stderr, "Usage: room_bot CODE|new [host] [port] [delay ms] [jitter ms] [loss percent]\n");
+		return 2;
+	}
+	const char* const serverHost = argc > 2 ? argv[2] : "127.0.0.1";
+	const char* const serverPort = argc > 3 ? argv[3] : "47800";
+	int link = Connect(serverHost, serverPort);
 	if (link < 0)
 	{
 		std::fprintf(stderr, "Could not reach the room server.\n");
 		return 1;
 	}
-	const int on = 1;
-	setsockopt(link, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
 
 	const auto option = [&](int index) { return argc > index ? std::atof(argv[index]) : 0.0; };
-	Datagrams datagrams(link, option(4), option(5), option(6));
+	std::optional<Datagrams> datagrams;
+	datagrams.emplace(link, option(4), option(5), option(6));
 
 	duel::Room room;
 	bool direct = false;
 	duel::Cpu cpu;
 	cpu.random = static_cast<uint32_t>(getpid());
 	const std::string code = argv[1];
-	if (code == "new") room.Create("CPU");
+	const bool givesAway = code == "new"; // Never plays as the host.
+	if (givesAway) room.Create("CPU");
 	else room.Join(code, "CPU");
+	std::string rejoining; // The room it left to make the player the host.
+	int tries = 0;
 
 	std::string shown;
 	duel::RoomStage before = duel::RoomStage::Connecting;
 	const Clock::time_point start = Clock::now();
 	Clock::time_point next = start;
-	while (room.Stage() != duel::RoomStage::Offline)
+	while (room.Stage() != duel::RoomStage::Offline || !rejoining.empty())
 	{
 		pollfd ready{link, POLLIN, 0};
 		while (room.Stage() != duel::RoomStage::Offline && poll(&ready, 1, 0) > 0)
@@ -172,7 +183,28 @@ int main(int argc, char** argv)
 		}
 		const double now = std::chrono::duration<double>(Clock::now() - start).count();
 		room.Tick(now);
-		datagrams.Update(room, now);
+		// Right after leaving, the server may still count the old connection, so a refused return is tried again.
+		const bool refused = !rejoining.empty() && room.Stage() == duel::RoomStage::Offline;
+		if (givesAway && ((room.Stage() == duel::RoomStage::Lobby && room.IsHost()) || refused))
+		{
+			if (!refused) rejoining = room.Code();
+			tries = refused ? tries + 1 : 0;
+			datagrams.reset();
+			close(link);
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			link = Connect(serverHost, serverPort);
+			if (link < 0) break;
+			datagrams.emplace(link, option(4), option(5), option(6));
+			if (tries < 5) room.Join(rejoining, "CPU");
+			else
+			{
+				room.Create("CPU"); // The player left in the meantime, and the room with them.
+				rejoining.clear();
+			}
+			next = Clock::now();
+		}
+		if (room.Stage() == duel::RoomStage::Lobby) rejoining.clear();
+		datagrams->Update(room, now);
 		room.SetReady(true);
 		if (room.NeedsInput())
 		{
@@ -183,7 +215,7 @@ int main(int argc, char** argv)
 		while (room.StepConfirmed()) {}
 		room.FinishIfOver();
 
-		datagrams.Update(room, now);
+		datagrams->Update(room, now);
 		const std::string text = room.TakeOutgoing();
 		for (size_t sent = 0; sent < text.size();)
 		{
@@ -196,6 +228,7 @@ int main(int argc, char** argv)
 		{
 			before = room.Stage();
 			if (before == duel::RoomStage::Waiting) std::printf("Room code: %s\n", room.Code().c_str());
+			if (before == duel::RoomStage::Lobby && room.Sync().Held() > 0) std::printf("Time sync held %d frames\n", room.Sync().Held());
 			if (before == duel::RoomStage::Playing) std::printf("Playing %s, input delay %d, ping %d ms\n", room.PeerName().c_str(), room.InputDelay(), room.PingMs());
 		}
 		if (room.IsDirect() != direct)

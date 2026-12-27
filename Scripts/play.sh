@@ -10,7 +10,7 @@ engine="${UE_ROOT:-/media/Unreal/5.9.0}/Engine"
 pid_file="$project_dir/Saved/play.pid"
 log="$project_dir/Saved/Logs/play.log"
 
-command_line() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null || true; }
+command_line() { { tr '\0' ' ' < "/proc/$1/cmdline"; } 2>/dev/null || true; }
 
 # Close the last duel window, but only if that process is still ours.
 if [[ -f "$pid_file" ]]; then
@@ -37,8 +37,9 @@ for pid in $(pgrep -f UnrealEditor || true); do
 	fi
 done
 
+# -NoUBA: Unreal Build Accelerator can fail on Linux with "cross-process rename-while-open".
 "$engine/Build/BatchFiles/Linux/Build.sh" YomiaiEditor Linux Development \
-	-Project="$project" -WaitMutex "$@"
+	-Project="$project" -WaitMutex -NoUBA "$@"
 
 mkdir -p "$(dirname "$log")"
 setsid "$engine/Binaries/Linux/UnrealEditor" "$project" -game -windowed -ResX=1600 -ResY=900 \

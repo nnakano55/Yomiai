@@ -28,6 +28,7 @@ go through the server instead. The screen says "direct" or "through the server" 
 A direct link shows each player's internet address to the other. `--no-direct` on the server turns it off.
 
 **Alone:** `Scripts/practice-online.sh` starts a server and a CPU opponent, and prints the code of its room.
+When you join, the CPU makes you the host, so the match uses your tuning.
 `Scripts/practice-online.sh 60` adds 60 ms of delay each way.
 `Scripts/practice-online.sh 60 10 5` also varies it by up to 10 ms and loses 5% of the datagrams.
 
@@ -50,6 +51,7 @@ once, even while playing.
 | Bars, labels and hitboxes on screen | `Source/Yomiai/DuelHUD.cpp` |
 | Rooms, ready and rematches | `Source/DuelSim/Private/DuelRoom.cpp` |
 | The direct link between players | `Source/DuelSim/Private/DuelDirect.cpp` |
+| Keeping both games on the same frame | `Source/DuelSim/Private/DuelTimeSync.cpp` |
 | The online screens | `ADuelHUD::DrawOnline` and `ADuelGameMode::HandleOnlineKeys` |
 | Gamepad buttons | `Source/Yomiai/DuelInput.cpp` |
 
@@ -87,7 +89,12 @@ Every datagram repeats the inputs the other player has not confirmed, so a lost 
 next arrives. An input that stays unconfirmed for longer than the ping plus 150 ms also goes through the server.
 Everything else, such as ready and checksums, always goes through the server.
 
-For time sync, `Room` has `PingMs()`, `PeerFrame()` and `PeerFrameAge()`. The opponent is now at about
+Time sync keeps both games on about the same frame, so both players guess equally often. `Room::Advance`
+estimates how far this game is ahead, and `TimeSync` averages that over about a second. At 1 frame or more, the
+game that is ahead holds one frame, at most every 13th, until the other has caught up. The one behind does nothing.
+The numbers to tune are at the top of `DuelTimeSync.cpp`. `Room::Sync()` tells the lead and the frames held.
+
+The estimate uses `PingMs()`, `PeerFrame()` and `PeerFrameAge()`. The opponent is now at about
 `PeerFrame() + 60 * (PeerFrameAge() + PingMs() / 2000.0)`, to compare with `Match()->Current().frame`.
 `PingMs()` is the worst of the last five measurements, one every half second. All three also work through the server.
 

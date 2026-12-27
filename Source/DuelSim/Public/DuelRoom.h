@@ -2,6 +2,7 @@
 
 #include "DuelDirect.h"
 #include "DuelOnline.h"
+#include "DuelTimeSync.h"
 
 #include <optional>
 #include <string>
@@ -71,7 +72,9 @@ public:
 	const OnlineMatch* Match() const { return match ? &*match : nullptr; }
 	bool NeedsInput() const { return match && match->NeedsInput(); }
 	void SetInput(Input input);
-	bool Advance() { return match && match->Advance(); }
+	// Plays one frame. False = not this time: the opponent's input is late, or this game is ahead and lets the
+	// opponent catch up. Then try again a frame later.
+	bool Advance();
 	// Steps the confirmed fight by one frame. When it returns true, Match is still there to read.
 	bool StepConfirmed();
 	// Call after StepConfirmed has caught up. True once, when the match is decided.
@@ -86,11 +89,13 @@ public:
 	// Inputs are going straight to the other player, not through the server.
 	bool IsDirect() const { return link.IsUp(time); }
 
-	// For time sync, during a match. The frame the opponent was on when it sent its newest input that has
+	// What time sync goes by, during a match. The frame the opponent was on when it sent its newest input that has
 	// arrived. It was sent about PingMs() / 2 before it arrived, and arrived PeerFrameAge() seconds ago.
 	// Compare with Match()->Current().frame.
 	int32_t PeerFrame() const { return newestRemoteFrame - inputDelay; }
 	double PeerFrameAge() const { return time - newestRemoteAt; }
+	// About how many frames this game is ahead of the opponent's, and the frames it has held because of that.
+	const TimeSync& Sync() const { return timeSync; }
 	int32_t InputDelay() const { return inputDelay; }
 	const std::string& Code() const { return code; }
 	const std::string& MyName() const { return myName; }
@@ -116,6 +121,7 @@ private:
 	void AcceptRemoteInput(int32_t frame, Input input);
 	void SendInputsByServer();
 	void SendLateInputs();
+	bool ShouldHold();
 
 	static constexpr int32_t kSumInterval = 60;
 	static constexpr int32_t kSums = 8;
@@ -164,6 +170,8 @@ private:
 	double serverUntil = 0.0;           // The direct link was too slow, so use the server until then.
 	int32_t newestRemoteFrame = 0;
 	double newestRemoteAt = 0.0;
+	TimeSync timeSync;
+	double syncedAt = 0.0;
 
 	double time = 0.0;
 	double lastHeard = 0.0;

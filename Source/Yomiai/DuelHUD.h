@@ -25,6 +25,7 @@ private:
 	void DrawShapes(const std::vector<duelfigure::Shape>& Shapes);
 	void DrawState(const ADuelGameMode& Mode, int32 Player);
 	void DrawLockMark(const ADuelGameMode& Mode, int32 Player);
+	void DrawYou(const ADuelGameMode& Mode);
 	void DrawCallout(const ADuelGameMode& Mode, int32 Player, const TCHAR* Text, FLinearColor Color, int32 Steps);
 	void DrawBars(const ADuelGameMode& Mode, int32 Player);
 	void DrawHelp(const ADuelGameMode& Mode);

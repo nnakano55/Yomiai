@@ -13,7 +13,7 @@ sim="$project_dir/Source/DuelSim"
 
 mkdir -p "$build"
 "${CXX:-c++}" -std=c++20 -O2 -I"$sim/Public" -o "$build/room_bot" "$project_dir/Tests/RoomBot.cpp" \
-	"$sim"/Private/Duel{Room,Direct,Online,Lockstep,Rollback,Sim,Cpu}.cpp
+	"$sim"/Private/Duel{Room,Direct,TimeSync,Online,Lockstep,Rollback,Sim,Cpu}.cpp
 
 python3 "$project_dir/Server/room_server.py" --host 127.0.0.1 --delay-ms "${1:-0}" --jitter-ms "${2:-0}" ${NO_DIRECT:+--no-direct} &
 server=$!

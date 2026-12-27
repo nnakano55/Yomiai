@@ -1,6 +1,7 @@
 #include "DuelCpu.h"
 #include "DuelRoom.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <deque>
 #include <functional>
@@ -88,6 +89,7 @@ struct World
 	std::vector<Flying> flying[2]; // For player i.
 	Endpoint seen[2];
 	int32_t inputsByServer = 0;
+	int32_t skipEvery[2] = {0, 0}; // Player i's computer is slower: it misses every one of this many frames.
 
 	void Introduce()
 	{
@@ -243,8 +245,10 @@ struct World
 		for (int t = 0; t < ticks; ++t)
 		{
 			Tick();
-			PlayFrame(0);
-			PlayFrame(1);
+			for (int i = 0; i < 2; ++i)
+			{
+				if (skipEvery[i] == 0 || tick % skipEvery[i] != 0) PlayFrame(i);
+			}
 		}
 	}
 
@@ -310,7 +314,7 @@ void TestSmooth()
 	w.Meet();
 	w.Run(200);
 	w.ReadyUp();
-	w.Run(30);
+	w.Run(200); // Time sync settles first.
 	const int32_t before = w.room[0].Match()->Current().frame;
 	w.Run(300);
 	Check(w.room[0].Match() && w.room[0].Match()->Current().frame - before == 300, "the chosen delay hides the ping");
@@ -493,14 +497,126 @@ void TestDirectIsFaster()
 	Check(w.room[0].PingMs() >= 60 && w.room[0].PingMs() <= 110, "the ping is the direct one");
 	w.ReadyUp();
 	Check(w.room[0].InputDelay() <= 5, "so the input delay is short");
-	w.Run(30);
+	w.Run(200); // Time sync settles first.
 	const int32_t before = w.room[0].Match()->Current().frame;
 	w.Run(300);
 	Check(w.room[0].Match()->Current().frame - before == 300, "and the match does not stutter");
 	Check(w.inputsByServer == 0, "without help from the server");
-	// Against where the opponent really is: without time sync, one player can stay several frames ahead.
+	// Against where the opponent really is.
 	const int32_t behind = w.room[1].Match()->Current().frame - w.room[0].PeerFrame();
 	Check(behind >= 0 && behind <= 5 && w.room[0].PeerFrameAge() < 0.05, "PeerFrame follows the opponent");
+}
+
+// How the two games compare over some ticks of a match.
+struct Fairness
+{
+	double lead = 0.0;       // Frames the host is ahead, on average.
+	double guesses[2] = {0.0, 0.0}; // Frames each player plays past the last real input, on average.
+	int32_t played[2] = {0, 0};
+	int32_t held[2] = {0, 0};
+	bool ok = false;         // The match lasted long enough.
+};
+
+Fairness Measure(World& w, int32_t ticks)
+{
+	Fairness out;
+	int32_t frames[2], held[2];
+	for (int i = 0; i < 2; ++i)
+	{
+		if (!w.room[i].Match()) return out;
+		frames[i] = w.room[i].Match()->Current().frame;
+		held[i] = w.room[i].Sync().Held();
+	}
+	for (int32_t t = 0; t < ticks; ++t)
+	{
+		w.Run(1);
+		if (!w.room[0].Match() || !w.room[1].Match()) return out;
+		out.lead += static_cast<double>(w.room[0].Match()->Current().frame - w.room[1].Match()->Current().frame) / ticks;
+		for (int i = 0; i < 2; ++i)
+		{
+			out.guesses[i] += static_cast<double>(std::max(0, w.room[i].Match()->Current().frame - w.room[i].Match()->NextRemoteFrame())) / ticks;
+		}
+	}
+	for (int i = 0; i < 2; ++i)
+	{
+		out.played[i] = w.room[i].Match()->Current().frame - frames[i];
+		out.held[i] = w.room[i].Sync().Held() - held[i];
+	}
+	out.ok = true;
+	return out;
+}
+
+// A match that is too long to end during a test.
+void StartLongMatch(World& w)
+{
+	Params params;
+	params.maxHealth = 100000;
+	w.room[0].SetMyParams(params);
+	w.Meet();
+	w.Run(200);
+	w.ReadyUp();
+}
+
+void TestTimeSync()
+{
+	struct Case
+	{
+		bool direct;
+		int32_t delay, jitter, loss; // In ticks each way, and percent.
+	};
+	for (const Case& c : {Case{true, 1, 0, 0}, Case{true, 3, 0, 0}, Case{true, 6, 0, 0}, Case{true, 6, 1, 5}, Case{true, 4, 3, 10}, Case{false, 3, 0, 0}, Case{false, 6, 0, 0}})
+	{
+		World w;
+		w.net.on = c.direct;
+		w.net.delay = c.delay;
+		w.net.jitter = c.jitter;
+		w.net.lossPercent = c.loss;
+		w.delay = c.direct ? c.delay + 1 : c.delay;
+		StartLongMatch(w);
+		Check(w.room[0].IsDirect() == c.direct, "the inputs take the path to test");
+		w.Run(180);
+		const Fairness f = Measure(w, 1200);
+		Check(f.ok && f.lead > -1.5 && f.lead < 1.5, "both games are on about the same frame");
+		Check(f.guesses[0] - f.guesses[1] < 1.5 && f.guesses[1] - f.guesses[0] < 1.5, "and both players guess equally often");
+		Check(f.held[0] + f.held[1] <= 3, "and then nobody is slowed down any more");
+	}
+}
+
+void TestSlowComputer()
+{
+	for (int32_t slow = 0; slow < 2; ++slow)
+	{
+		World w;
+		w.net.on = true;
+		w.net.delay = 3;
+		w.skipEvery[slow] = 100; // 59.4 frames per second.
+		StartLongMatch(w);
+		w.Run(180);
+		const Fairness f = Measure(w, 3000);
+		Check(f.ok && f.lead > -1.5 && f.lead < 1.5, "the faster game stays with the slower one");
+		Check(f.held[slow] == 0 && f.held[1 - slow] >= 28 && f.held[1 - slow] <= 32, "by holding as many frames as the slower one misses");
+	}
+}
+
+void TestPingJumps()
+{
+	World w;
+	w.net.on = true;
+	w.net.delay = 2;
+	StartLongMatch(w);
+	w.Run(180);
+	w.net.delay = 5;
+	const Fairness worse = Measure(w, 300);
+	Check(worse.ok && worse.held[0] <= 3 && worse.held[1] <= 3, "a sudden higher ping costs at most a few frames");
+	w.net.delay = 2;
+	const Fairness better = Measure(w, 600);
+	Check(better.ok && better.lead > -1.5 && better.lead < 1.5, "and the games stay together");
+	w.net.on = false; // Not even this, for a moment.
+	w.Run(30);
+	w.net.on = true;
+	w.Run(300);
+	const Fairness after = Measure(w, 300);
+	Check(after.ok && after.lead > -1.5 && after.lead < 1.5 && after.held[0] + after.held[1] <= 1, "also after a short silence");
 }
 
 void TestBadNetwork()
@@ -637,6 +753,9 @@ int main()
 	Run("Broken messages", TestGarbage);
 	Run("Direct links through home routers", TestRouters);
 	Run("A direct link is faster", TestDirectIsFaster);
+	Run("Time sync", TestTimeSync);
+	Run("Time sync with a slower computer", TestSlowComputer);
+	Run("Time sync when the ping jumps", TestPingJumps);
 	Run("Lost, repeated and mixed up datagrams", TestBadNetwork);
 	Run("A direct link that breaks and comes back", TestLinkBreaks);
 	Run("A direct link after leaving", TestDirectAfterLeaving);

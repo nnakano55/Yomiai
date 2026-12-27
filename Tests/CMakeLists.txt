@@ -16,7 +16,7 @@ target_compile_options(rollback_tests PRIVATE -Wall -Wextra -Wshadow)
 
 # Online rooms, over a pretend connection:
 #   cmake -S Tests -B /tmp/dueltests && cmake --build /tmp/dueltests --target room_tests && /tmp/dueltests/room_tests
-set(ROOM_SOURCES ../Source/DuelSim/Private/DuelRoom.cpp ../Source/DuelSim/Private/DuelDirect.cpp ../Source/DuelSim/Private/DuelOnline.cpp ../Source/DuelSim/Private/DuelLockstep.cpp ../Source/DuelSim/Private/DuelRollback.cpp ../Source/DuelSim/Private/DuelSim.cpp ../Source/DuelSim/Private/DuelCpu.cpp)
+set(ROOM_SOURCES ../Source/DuelSim/Private/DuelRoom.cpp ../Source/DuelSim/Private/DuelDirect.cpp ../Source/DuelSim/Private/DuelTimeSync.cpp ../Source/DuelSim/Private/DuelOnline.cpp ../Source/DuelSim/Private/DuelLockstep.cpp ../Source/DuelSim/Private/DuelRollback.cpp ../Source/DuelSim/Private/DuelSim.cpp ../Source/DuelSim/Private/DuelCpu.cpp)
 add_executable(room_tests RoomTests.cpp ${ROOM_SOURCES})
 target_include_directories(room_tests PRIVATE ../Source/DuelSim/Public)
 target_compile_options(room_tests PRIVATE -Wall -Wextra -Wshadow)

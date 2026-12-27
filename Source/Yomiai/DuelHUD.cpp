@@ -27,6 +27,7 @@ const FLinearColor PlayerColors[2] = {FLinearColor(0.1f, 0.3f, 0.85f), FLinearCo
 
 constexpr float GroundHeight = 0.74f; // Of the screen, from the top.
 constexpr int32 CalloutSteps = 50; // How long PUNISH and ARMOR stay on screen.
+constexpr int32 YouSteps = 240; // How long the large YOU stays at the start of an online match.
 constexpr float CloseUpZoom = 0.7f; // How much larger a riposte or a backstab makes everything.
 
 float Fraction(int32 Value, int32 Max)
@@ -80,6 +81,10 @@ void ADuelHUD::DrawHUD()
 	{
 		DrawState(*Mode, Player);
 		DrawLockMark(*Mode, Player);
+	}
+	if (View.labels)
+	{
+		DrawYou(*Mode);
 	}
 	for (int32 Player = 0; Player < 2; ++Player)
 	{
@@ -207,6 +212,47 @@ void ADuelHUD::DrawLockMark(const ADuelGameMode& Mode, int32 Player)
 	const float Y = GroundY - ToPixels(Opponent.y) - ToPixels(Mode.GetParams().bodyHeight) * 0.65f;
 	DrawRect(FLinearColor::White, X - Size * 0.5f - Border, Y - Size * 0.5f - Border, Size + 2.0f * Border, Size + 2.0f * Border);
 	DrawRect(PlayerColors[Player], X - Size * 0.5f, Y - Size * 0.5f, Size, Size);
+}
+
+void ADuelHUD::DrawYou(const ADuelGameMode& Mode)
+{
+	const duel::OnlineMatch* Match = Mode.GetRoom().Match();
+	if (Match == nullptr)
+	{
+		return;
+	}
+	const int32 Player = Match->LocalIndex();
+	const duel::State& Fight = Mode.GetFight();
+	const duel::Fighter& F = Fight.p[Player];
+	const float X = ToScreenX(F.x);
+	const auto DrawArrow = [&](float TipY, float Size, FLinearColor Color)
+	{
+		// Size below 0 points up.
+		FCanvasUVTri Triangle;
+		Triangle.V0_Color = Triangle.V1_Color = Triangle.V2_Color = Color;
+		Triangle.V0_Pos = FVector2D(X, TipY);
+		Triangle.V1_Pos = FVector2D(X - Size * 0.7f, TipY - Size);
+		Triangle.V2_Pos = FVector2D(X + Size * 0.7f, TipY - Size);
+		Canvas->K2_DrawTriangle(nullptr, {Triangle});
+	};
+
+	// Always under your feet, because fighters change sides.
+	DrawArrow(GroundY + 16.0f * UiScale, -14.0f * UiScale, PlayerColors[Player]);
+	DrawLabel(TEXT("YOU"), TextColor, X, GroundY + 31.0f * UiScale, 1.1f, true);
+
+	// Large at the start, then fading out.
+	if (Fight.frame < YouSteps)
+	{
+		const float Alpha = FMath::Min(1.0f, 4.0f * (1.0f - Fraction(Fight.frame, YouSteps)));
+		const float Head = GroundY - ToPixels(F.y + Mode.GetParams().bodyHeight);
+		FLinearColor Color = PlayerColors[Player];
+		Color.A = Alpha;
+		DrawArrow(Head - 70.0f * UiScale, 46.0f * UiScale, Color);
+		FLinearColor Text = TextColor;
+		Text.A = Alpha;
+		DrawLabel(TEXT("YOU"), Text, X, Head - 200.0f * UiScale, 3.2f, true);
+		DrawLabel(Player == 0 ? TEXT("You are blue, on the left") : TEXT("You are orange, on the right"), Text, Canvas->ClipX * 0.5f, 210.0f * UiScale, 2.4f, true);
+	}
 }
 
 void ADuelHUD::DrawCallout(const ADuelGameMode& Mode, int32 Player, const TCHAR* Text, FLinearColor Color, int32 Steps)
