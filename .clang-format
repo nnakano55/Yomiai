@@ -1,0 +1,37 @@
+# Matches the style this project already uses. Lines are never rewrapped.
+Language: Cpp
+Standard: c++20
+BasedOnStyle: LLVM
+ColumnLimit: 0
+
+UseTab: ForContinuationAndIndentation
+TabWidth: 4
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ConstructorInitializerIndentWidth: 4
+AccessModifierOffset: -4
+NamespaceIndentation: None
+FixNamespaceComments: false
+IndentCaseLabels: false
+
+BreakBeforeBraces: Allman
+PointerAlignment: Left
+AlignAfterOpenBracket: DontAlign
+AlignOperands: DontAlign
+BreakBeforeBinaryOperators: All
+AllowShortFunctionsOnASingleLine: All
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortEnumsOnASingleLine: true
+AllowShortLambdasOnASingleLine: All
+AllowShortBlocksOnASingleLine: Always
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+SpaceAfterTemplateKeyword: true
+SkipMacroDefinitionBody: true
+AlignTrailingComments:
+  Kind: Leave
+
+# Unreal needs the .generated.h include last, so include order is left alone.
+SortIncludes: Never
+
+StatementMacros: [GENERATED_BODY]

@@ -1,0 +1,138 @@
+#pragma once
+
+#include "DuelOnline.h"
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// One player's side of an online room: joining, agreeing on the settings, ready, the match and rematches.
+//
+// It turns text from the room server into state, and state into text to send. Someone else owns the
+// connection (DuelConnection in the game, a plain socket in Tests/RoomBot.cpp), which makes it easy to test.
+//
+// Messages between a player and the server are in Server/room_server.py. These go between the two players,
+// passed on by the server. `rev` is the offer they belong to, so late ones from an earlier match are ignored.
+//   SET rev firstTo count numbers...   Host: play with these settings.
+//   SAME rev fingerprint               Guest: what my game makes of them. Both games must agree.
+//   READY rev 0|1
+//   START rev delay                    Host: both are ready, so begin.
+//   IN rev frame input                 One frame's buttons.
+//   SUM rev frame checksum             Compared every second to catch the two games drifting apart.
+//   ABORT rev                          This match cannot go on.
+//   PING time, PONG time               Measures the ping between the players.
+
+namespace duel
+{
+enum class RoomStage : int32_t
+{
+	Offline,
+	Connecting, // To the server, or waiting for its first answer.
+	Waiting,    // Alone in the room.
+	Lobby,      // Both are here.
+	Playing,
+};
+
+class DUELSIM_API Room
+{
+public:
+	// Then open a connection to the server and call the On functions as things happen.
+	void Create(const std::string& playerName);
+	void Join(const std::string& code, const std::string& playerName);
+	// Also close the connection. That is what tells the server.
+	void Leave();
+
+	void OnBytes(const char* data, size_t size);
+	void OnDisconnected(const std::string& why);
+
+	// Call often, with a clock in seconds that never goes back.
+	void Tick(double now);
+	// Text to send since the last call.
+	std::string TakeOutgoing();
+
+	// The host's tuning is used for the match. Changing it in the lobby makes a new offer.
+	void SetMyParams(const Params& params) { myParams = params; }
+	void SetReady(bool ready);
+	void SetFirstTo(int32_t wins);
+
+	// The match, or null. Feed it once per frame with Play, not directly.
+	const OnlineMatch* Match() const { return match ? &*match : nullptr; }
+	bool NeedsInput() const { return match && match->NeedsInput(); }
+	void SetInput(Input input);
+	bool Advance() { return match && match->Advance(); }
+	// Steps the confirmed fight by one frame. When it returns true, Match is still there to read.
+	bool StepConfirmed();
+	// Call after StepConfirmed has caught up. True once, when the match is decided.
+	bool FinishIfOver();
+
+	RoomStage Stage() const { return stage; }
+	bool IsHost() const { return host; }
+	bool IsReady(bool mine) const { return mine ? myReady : peerReady; }
+	bool CanReady() const { return stage == RoomStage::Lobby && agreed; }
+	int32_t FirstTo() const { return firstTo; }
+	int32_t PingMs() const;
+	int32_t InputDelay() const { return inputDelay; }
+	const std::string& Code() const { return code; }
+	const std::string& MyName() const { return myName; }
+	const std::string& PeerName() const { return peerName; }
+	// The last thing the player should know: a result, a lost connection, or an error.
+	const std::string& Notice() const { return notice; }
+
+	static constexpr int32_t kMaxFirstTo = 10;
+
+private:
+	void OnServerLine(std::string_view line);
+	void OnPeerLine(std::string_view line);
+	void OnOffer(std::string_view line);
+	void Send(const std::string& line);
+	void Tell(const std::string& line);
+	void MakeOffer();
+	void EnterLobby(const std::string& name);
+	void StartIfReady();
+	void Begin(int32_t delay);
+	void EndMatch(const std::string& why);
+	void AddSum(bool mine, int32_t frame, uint32_t sum);
+	int32_t DelayForPing() const;
+
+	static constexpr int32_t kSumInterval = 60;
+	static constexpr int32_t kSums = 8;
+	static constexpr int32_t kPings = 5;
+
+	struct Sum
+	{
+		int32_t frame = 0;
+		uint32_t value = 0;
+	};
+
+	RoomStage stage = RoomStage::Offline;
+	std::string myName;
+	std::string peerName;
+	std::string code;
+	std::string notice;
+	std::string incoming; // The start of a line whose rest has not arrived.
+	std::string outgoing;
+
+	Params myParams;
+	Params offered;             // The numbers of the current offer.
+	uint32_t offeredPrint = 0;
+	int32_t rev = 0;
+	int32_t firstTo = 3;
+	bool host = false;
+	bool agreed = false;        // Both games gave the same fingerprint for the offer.
+	bool myReady = false;
+	bool peerReady = false;
+	std::string laterOffer;     // The host finished the last match a little before us.
+
+	std::optional<OnlineMatch> match;
+	int32_t inputDelay = 0;
+	Sum sums[2][kSums];
+
+	double time = 0.0;
+	double lastHeard = 0.0;
+	double nextServerPing = 0.0;
+	double nextPeerPing = 0.0;
+	int32_t pings[kPings] = {};
+	int32_t pingCount = 0;
+};
+} // namespace duel
