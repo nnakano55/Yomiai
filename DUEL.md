@@ -1,4 +1,4 @@
-# Yomiai
+# Yomiai: playing, tuning and design notes
 
 A side-view 2D sword duel with Souls mind games, on one screen or online.
 
