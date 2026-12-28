@@ -6,6 +6,10 @@ A one-on-one, side-view 2D sword duel built around the mind games of Souls-like 
 "Yomiai" (読み合い) is Japanese for two players trying to read each other.
 It is a work in progress in Unreal Engine 5.9 and C++, with rollback online play.
 
+![Gameplay: a fight between two CPU players](docs/demo.gif)
+
+_A fight between two CPU players._
+
 ## Highlights
 
 - **Deterministic fight simulation:** the rules live in `DuelSim`, a module that does not depend on Unreal.

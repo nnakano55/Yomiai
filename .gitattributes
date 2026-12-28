@@ -6,3 +6,4 @@
 # Keeps the AndroidFileServer SecurityToken out of commits. The filter lives in each clone's config:
 #   git config filter.no-security-token.clean "sed '/^SecurityToken=/d'"
 /Config/DefaultEngine.ini filter=no-security-token
+*.gif binary
