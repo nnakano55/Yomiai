@@ -48,7 +48,7 @@ During a match, the two games compare checksums once per second to catch any dif
 
 I designed the game. I use AI (Claude Code) for the implementation, and Claude wrote much of the code, including the UDP link
 and the time sync. I took on the rollback as an exercise, to learn how it works. Claude prepared the interface, an outline of
-the steps, and I filled in `DuelRollback.cpp`.
+the steps and the tests, and I filled in `DuelRollback.cpp`.
 
 ## Status
 
