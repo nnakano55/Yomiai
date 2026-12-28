@@ -46,7 +46,7 @@ flowchart LR
 
 ゲームデザインは私が担当しています。実装には AI（Claude Code）を使っており、UDP 通信と時刻同期を含むコードの多くは
 Claude が書いたものです。ロールバックは学習を兼ねた課題として取り組みました。Claude がインターフェース、手順の下書き、
-テスト、参考解答（[`Answers/`](Answers/DuelRollback.cpp)）を用意し、`DuelRollback.cpp` の中身は私が埋めました。
+テスト、`DuelRollback.cpp` の中身は私が埋めました。
 
 ## 現在の状況
 
